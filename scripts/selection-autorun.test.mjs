@@ -1,0 +1,653 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import vm from 'node:vm'
+
+const extension = new URL('../browser-extension/', import.meta.url)
+const apiOrigin = 'http://localhost:8080'
+const dms = { url: 'http://localhost:5173/candidate-data', tab: { id: 1 } }
+const bearer = 'test-token'
+const alarmName = 'rgt-selection-autorun'
+const routes = '/api/candidate-data/selection'
+
+function clone(value) {
+  return structuredClone(value)
+}
+
+function event() {
+  const listeners = new Set()
+  return {
+    addListener: fn => listeners.add(fn),
+    removeListener: fn => listeners.delete(fn),
+    emit: (...args) => Array.from(listeners, fn => fn(...args))
+  }
+}
+
+function storage(values = {}) {
+  return {
+    async get(keys) {
+      if (keys == null) return clone(values)
+      if (typeof keys === 'string') keys = [keys]
+      if (!Array.isArray(keys)) {
+        return Object.fromEntries(Object.entries(keys).map(([key, fallback]) => [key, clone(values[key] ?? fallback)]))
+      }
+      return Object.fromEntries(keys.filter(key => Object.hasOwn(values, key)).map(key => [key, clone(values[key])]))
+    },
+    async set(entries) {
+      Object.assign(values, clone(entries))
+    },
+    async remove(keys) {
+      for (const key of Array.isArray(keys) ? keys : [keys]) delete values[key]
+    }
+  }
+}
+
+function json(data, status = 200) {
+  const body = status < 400 ? { success: true, data } : { success: false, message: data }
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+function makeHarness() {
+  let now = Date.now()
+  let nextTab = 50
+  let dmsOpen = true
+  let generationFailures = 0
+  let loseApplyResponse = false
+  let failApply = false
+  let worker
+  const tabs = new Map()
+  const matrices = new Map()
+  const requests = { matrix: [], read: [], apply: [], png: [] }
+  const dispatches = []
+  const fills = []
+  const missingIds = new Set()
+  const alarms = new Map()
+  const local = storage({ apiBase: apiOrigin, token: bearer, username: 'test', password: 'test' })
+  let session = storage()
+
+  const seedMatrix = (batchId, ids, applied = false, skippedIds = [], rows = 3, cols = 6) => {
+    const cells = ids.map(id => ({ id }))
+    const matrix = {
+      batchId, rows, cols, prompt: `Analyze ${batchId}`, applied, skippedIds,
+      groups: [{ groupIndex: 1, cells, imageUrl: `${routes}/files/${batchId}/group-1.png` }]
+    }
+    matrices.set(batchId, matrix)
+    return matrix
+  }
+
+  async function fetchBackend(rawUrl, opts = {}) {
+    const url = new URL(rawUrl)
+    assert.equal(url.origin, apiOrigin, 'the test must never contact an external service')
+    const path = url.pathname
+    const body = opts.body && JSON.parse(opts.body)
+    const token = new Headers(opts.headers).get('authorization')
+
+    if (path === '/api/auth/login') return json({ token: bearer })
+    if (token !== `Bearer ${bearer}`) return json('Token expired', 401)
+    if (path === '/api/extension/image-search-jobs/claim') return json(null)
+    if (path === routes + '/matrix') {
+      requests.matrix.push(body)
+      if (generationFailures > 0) {
+        generationFailures--
+        return json('Backend temporarily unavailable', 503)
+      }
+      const batchId = 'CS-' + requests.matrix.length.toString().padStart(12, '0')
+      const ids = body.candidateIds.filter(id => !missingIds.has(id))
+      const skippedIds = body.candidateIds.filter(id => missingIds.has(id))
+      if (!ids.length) return json({ groups: [], skippedIds })
+      return json(seedMatrix(batchId, ids, false, skippedIds, body.rows, body.cols))
+    }
+    if (path.startsWith(routes + '/matrix/')) {
+      const batchId = path.split('/').at(-1)
+      requests.read.push(batchId)
+      const matrix = matrices.get(batchId)
+      return matrix ? json(matrix) : json('Unknown batch', 400)
+    }
+    if (path.startsWith(routes + '/files/')) {
+      requests.png.push(path)
+      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } })
+    }
+    if (path === routes + '/apply') {
+      requests.apply.push(body)
+      const matrix = matrices.get(body.batchId)
+      if (!matrix) return json('Unknown batch', 400)
+      const ids = matrix.groups[0].cells.map(cell => cell.id).sort()
+      const actual = body.items.map(item => item.id).sort()
+      if (JSON.stringify(ids) !== JSON.stringify(actual)) return json('Incomplete ratings', 400)
+      if (failApply) {
+        failApply = false
+        return json('Temporarily unavailable', 503)
+      }
+      matrix.applied = true
+      if (loseApplyResponse) {
+        loseApplyResponse = false
+        throw new TypeError('Connection lost after commit')
+      }
+      return json({ batchId: body.batchId, updated: ids.length })
+    }
+    assert.fail(`Unhandled mock API: ${path}`)
+  }
+
+  function startWorker({ clearSession = false } = {}) {
+    if (clearSession) {
+      session = storage()
+      alarms.clear()
+    }
+    const runtime = {
+      onInstalled: event(), onStartup: event(), onMessage: event(), onMessageExternal: event()
+    }
+    const onAlarm = event()
+    const onUpdated = event()
+    const onRemoved = event()
+    const chrome = {
+      runtime,
+      storage: { local, session },
+      alarms: {
+        onAlarm,
+        create(name, options) { alarms.set(name, clone(options)) },
+        async get(name) { return alarms.get(name) },
+        async clear(name) { return alarms.delete(name) }
+      },
+      tabs: {
+        onUpdated,
+        onRemoved,
+        async query({ url } = {}) {
+          const filters = Array.isArray(url) ? url : [url || '*']
+          if (filters.some(s => s.includes(':5173'))) return dmsOpen ? [dms.tab] : []
+          if (filters.some(s => s.includes('chatgpt.com'))) return Array.from(tabs.values(), clone)
+          return []
+        },
+        async get(id) {
+          if (!tabs.has(id)) throw new Error('Tab closed')
+          return clone(tabs.get(id))
+        },
+        async create({ url }) {
+          assert(url === 'about:blank' || new URL(url).hostname === 'chatgpt.com')
+          const tab = { id: nextTab++, url, status: 'complete', windowId: 1 }
+          tabs.set(tab.id, tab)
+          if (url !== 'about:blank') dispatches.push(clone(tab))
+          return clone(tab)
+        },
+        async update(id, changes) {
+          const tab = tabs.get(id)
+          assert(tab, 'the browser tab must exist')
+          Object.assign(tab, changes)
+          if (changes.url) {
+            assert.equal(new URL(changes.url).hostname, 'chatgpt.com')
+            dispatches.push(clone(tab))
+          }
+          return clone(tab)
+        },
+        async remove(id) {
+          tabs.delete(id)
+          onRemoved.emit(id, { isWindowClosing: false })
+        },
+        async reload() {},
+        async sendMessage(id, message) {
+          if (id === dms.tab.id) {
+            return { ok: true }
+          }
+          if (!tabs.has(id)) throw new Error('Tab closed')
+          if (message.type === 'RGT_SELECTION_PING') {
+            return { ok: true, composerReady: true }
+          }
+          if (message.type === 'RGT_SELECTION_FILL') {
+            fills.push({ id, message: clone(message) })
+            return { ok: true }
+          }
+          return { ok: true }
+        }
+      },
+      windows: { async update() {} },
+      downloads: { async search() { return [] } }
+    }
+    const context = vm.createContext({
+      chrome, URL, Headers, Response, AbortSignal, crypto: globalThis.crypto,
+      fetch: fetchBackend, btoa, clearTimeout,
+      console: { info() {}, warn() {}, error: console.error },
+      Date: class extends Date { static now() { return now } },
+      setInterval() {},
+      setTimeout: (fn, time = 0) => setTimeout(() => {
+        now += time
+        fn()
+      }, Math.min(time, 5))
+    })
+    function loadScript(file) {
+      vm.runInContext(readFileSync(new URL(file, extension), 'utf8'), context, { filename: file })
+    }
+    context.importScripts = (...files) => files.forEach(loadScript)
+    loadScript('background.js')
+    worker = { runtime, onAlarm }
+  }
+
+  async function message(type, data = {}, sender = dms) {
+    let resolveReply
+    let responded = false
+    const reply = new Promise(resolve => { resolveReply = resolve })
+    const known = worker.runtime.onMessage.emit({ type, ...data }, sender, result => {
+      responded = true
+      resolveReply(clone(result))
+    })
+    assert(responded || known.some(Boolean), `no worker listener for ${type}`)
+    let timeout
+    try {
+      return await Promise.race([
+        reply,
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error(`Worker did not respond to ${type}`)), 3000)
+        })
+      ])
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  async function eventually(check, description) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const result = await check()
+      if (result) return result
+      await sleep(10)
+    }
+    assert.fail(`Timed out waiting for ${description}`)
+  }
+
+  const dmsMessage = (command, fields) => message('RGT_AUTORUN_' + command, fields)
+  const sender = (tabId = dispatches.at(-1)?.id) => ({
+    url: tabs.get(tabId)?.url || 'https://chatgpt.com/',
+    tab: { id: tabId, url: tabs.get(tabId)?.url || 'https://chatgpt.com/' }
+  })
+  const status = async () => {
+    const response = await dmsMessage('STATUS')
+    assert.equal(response.ok, true)
+    return response.run
+  }
+  const waitRun = (check, description) => eventually(async () => {
+    const run = await status()
+    return run && check(run) ? run : null
+  }, description)
+  const start = (ids, fields = {}) => dmsMessage('START', { ids, rows: 3, cols: 6, token: bearer, ...fields })
+  const selection = (command, fields, tabId) => message('RGT_SELECTION_' + command, fields, sender(tabId))
+  const ratings = batchId => matrices.get(batchId).groups[0].cells.map(({ id }) =>
+    ({ id, grade: 'QUALIFIED', note: 'Test observation' }))
+  const apply = batchId => selection('APPLY', { payload: { batchId, items: ratings(batchId) } })
+  const setDmsOpen = open => { dmsOpen = open }
+  const fireAlarm = () => worker.onAlarm.emit({ name: alarmName })
+  const addUnrelatedChat = () => {
+    const existing = { id: nextTab++, status: 'complete', url: 'https://chatgpt.com/c/unrelated' }
+    tabs.set(existing.id, existing)
+    return existing
+  }
+
+  startWorker()
+  return {
+    startWorker, start, status, dmsMessage, selection, ratings, apply, waitRun, eventually, requests,
+    dispatches, fills, missingIds, setDmsOpen, fireAlarm, alarms, addUnrelatedChat, seedMatrix,
+    navigateSelectionTab(url) { tabs.get(dispatches.at(-1).id).url = url },
+    failNextGenerations(count) { generationFailures = count },
+    simulateLostApplyResponse() { loseApplyResponse = true },
+    failNextApply() { failApply = true }
+  }
+}
+
+function ids(count) {
+  return Array.from({ length: count }, (_, i) => i + 1)
+}
+
+async function waiting(harness, cursor) {
+  const run = await harness.waitRun(run => run.status === 'waiting' && run.cursor === cursor &&
+    run.batchId && harness.fills.length >= Math.floor(cursor / (run.rows * run.cols)) + 1, `group at cursor ${cursor}`)
+  const task = await harness.selection('GET_TASK')
+  assert.equal(task.ok, true)
+  assert.equal(task.task?.batchId, run.batchId)
+  return run
+}
+
+test('processes two groups in series after the candidate page closes', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start(ids(19))).ok, true)
+  harness.setDmsOpen(false)
+  const first = await waiting(harness, 0)
+  assert.deepEqual(harness.requests.matrix.map(request => request.candidateIds), [ids(18)])
+  const firstResult = await harness.apply(first.batchId)
+  assert.equal(firstResult.ok, true)
+  const last = await waiting(harness, 18)
+  assert.deepEqual(harness.requests.matrix.map(request => request.candidateIds), [ids(18), [19]])
+  const lastResult = await harness.apply(last.batchId)
+  assert.equal(lastResult.ok, true)
+  const complete = await harness.waitRun(run => run.status === 'completed', 'queue completion')
+  assert.equal(complete.cursor, 19)
+  assert.equal(complete.updated, 19)
+  assert.equal(complete.skipped, 0)
+  assert.equal(harness.dispatches.length, 2)
+})
+
+test('preserves the active batch across a service worker restart', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const first = await waiting(harness, 0)
+  harness.setDmsOpen(false)
+  const readsBefore = harness.requests.read.length
+  harness.startWorker({ clearSession: true })
+  harness.fireAlarm()
+  const task = await harness.selection('GET_TASK')
+  assert.equal(task.ok, true)
+  assert.equal(task.task?.batchId, first.batchId)
+  assert(harness.requests.read.length > readsBefore, 'the worker must recover the active batch')
+  assert(harness.alarms.has(alarmName), 'the service worker must restore its watchdog')
+  assert.equal(harness.dispatches.length, 1, 'restoring a batch must not open a second chat')
+  const result = await harness.apply(first.batchId)
+  assert.equal(result.ok, true)
+  await waiting(harness, 18)
+  assert.equal(harness.dispatches.length, 2)
+})
+
+test('pauses on an unusable reply and resumes from the same group after manual correction', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const first = await waiting(harness, 0)
+  await harness.selection('WAIT_TIMEOUT', { batchId: first.batchId, reason: 'incomplete_response', parsedCount: 1 })
+  const paused = await harness.waitRun(run => run.status === 'paused', 'recovery pause')
+  assert.equal(paused.cursor, 0)
+  assert.equal(paused.batchId, first.batchId)
+  assert.equal(harness.requests.matrix.length, 1)
+  const corrected = await harness.dmsMessage('APPLY', {
+    batchId: first.batchId, items: harness.ratings(first.batchId), token: bearer
+  })
+  assert.equal(corrected.ok, true)
+  const held = await harness.waitRun(run => run.cursor === 18, 'manual correction committed')
+  if (held.status === 'paused') {
+    assert.equal((await harness.dmsMessage('RESUME', { token: bearer })).ok, true)
+  }
+  await waiting(harness, 18)
+  assert.equal(harness.requests.matrix.length, 2)
+})
+
+test('ignores a duplicate reply after advancing to the next batch', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const first = await waiting(harness, 0)
+  assert.equal((await harness.apply(first.batchId)).ok, true)
+  const next = await waiting(harness, 18)
+  await harness.apply(first.batchId)
+  const active = await harness.status()
+  assert.equal(active.cursor, 18)
+  assert.equal(active.batchId, next.batchId)
+  assert.equal(harness.requests.apply.length, 1)
+})
+
+test('skips deleted candidates without shifting the next group', async () => {
+  const harness = makeHarness()
+  harness.missingIds.add(9)
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const first = await waiting(harness, 0)
+  assert.equal((await harness.apply(first.batchId)).ok, true)
+  const next = await waiting(harness, 18)
+  assert.equal(next.skipped, 1)
+  assert.deepEqual(harness.requests.matrix[1].candidateIds, [19])
+})
+
+test('skips an entirely unavailable group and completes the last group', async () => {
+  const harness = makeHarness()
+  for (const id of ids(18)) harness.missingIds.add(id)
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const next = await harness.waitRun(run => run.status === 'waiting' && run.cursor === 18, 'only usable group')
+  await harness.eventually(() => harness.fills.length > 0, 'dispatch to ChatGPT')
+  assert.deepEqual(harness.requests.matrix.map(request => request.candidateIds), [ids(18), [19]])
+  assert.equal(next.skipped, 18)
+  assert.equal((await harness.apply(next.batchId)).ok, true)
+  const complete = await harness.waitRun(run => run.status === 'completed', 'queue completion')
+  assert.equal(complete.updated, 1)
+  assert.equal(complete.skipped, 18)
+  assert.equal(harness.dispatches.length, 1)
+})
+
+test('a repeated start cannot replace an active queue', async () => {
+  const harness = makeHarness()
+  const started = await harness.start(ids(19))
+  assert.equal(started.ok, true)
+  const active = await waiting(harness, 0)
+  await harness.start([200])
+  const after = await harness.status()
+  assert.equal(after.runId, active.runId)
+  assert.equal(after.total, 19)
+  assert.equal(after.batchId, active.batchId)
+  assert.equal(harness.requests.matrix.length, 1)
+})
+
+test('retries a transient generation failure without dropping a group', async () => {
+  const harness = makeHarness()
+  harness.failNextGenerations(1)
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const first = await waiting(harness, 0)
+  assert.equal(first.updated, 0)
+  assert.deepEqual(harness.requests.matrix.map(request => request.candidateIds), [ids(18), ids(18)])
+  assert.equal(harness.dispatches.length, 1)
+})
+
+test('reconciles a committed result after the write response was lost', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const first = await waiting(harness, 0)
+  harness.simulateLostApplyResponse()
+  await harness.apply(first.batchId)
+  harness.fireAlarm()
+  const last = await waiting(harness, 18)
+  assert.equal(last.updated, 18)
+  assert.equal(harness.requests.apply.length, 1)
+  assert.equal(harness.dispatches.length, 2)
+})
+
+test('opens a timed-out group for reply inspection and retries a queued write without the page', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start([1])).ok, true)
+  const run = await waiting(harness, 0)
+  const { task } = await harness.selection('GET_TASK')
+  const scope = { batchId: run.batchId, createdAt: task.createdAt }
+  assert((await harness.selection('CLAIM_SEND', scope)).ok)
+  assert((await harness.selection('WAIT_TIMEOUT', { ...scope, reason: 'wait_reply_timeout' })).ok)
+  assert.equal((await harness.selection('GET_TASK')).task, null)
+  const readOnly = (await harness.selection('GET_TASK', { observeOnly: true })).task
+  assert.equal(readOnly.batchId, run.batchId)
+  assert.equal(readOnly.observeOnly, true)
+  assert.equal(readOnly.images, undefined)
+  harness.failNextApply()
+  assert.equal((await harness.apply(run.batchId)).queued, true)
+  harness.setDmsOpen(false)
+  harness.startWorker()
+  const finished = await harness.waitRun(task => task.status === 'completed', 'queued result recovery')
+  assert.equal(finished.updated, 1)
+  assert.equal(harness.requests.apply.length, 2)
+  assert.equal(harness.dispatches.length, 1)
+})
+
+test('user pause allows the sent group to finish and holds the next group', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const first = await waiting(harness, 0)
+  assert.equal((await harness.dmsMessage('PAUSE')).run.status, 'paused')
+  assert.equal((await harness.apply(first.batchId)).ok, true)
+  const paused = await harness.status()
+  assert.equal(paused.cursor, 18)
+  assert.equal(paused.status, 'paused')
+  assert.equal(harness.requests.matrix.length, 1)
+  assert.equal((await harness.dmsMessage('RESUME', { token: bearer })).ok, true)
+  await waiting(harness, 18)
+})
+
+test('uses a dedicated ChatGPT tab and rejects an unrelated page result', async () => {
+  const harness = makeHarness()
+  const unrelated = harness.addUnrelatedChat()
+  assert.equal((await harness.start([1])).ok, true)
+  const run = await waiting(harness, 0)
+  assert.notEqual(harness.dispatches[0].id, unrelated.id)
+  assert.equal((await harness.selection('GET_TASK', {}, unrelated.id)).task, null)
+  const late = await harness.selection('APPLY', {
+    payload: { batchId: run.batchId, items: harness.ratings(run.batchId) }
+  }, unrelated.id)
+  assert.equal(late.ok, false)
+  assert.equal(harness.requests.apply.length, 0)
+  assert.equal((await harness.apply(run.batchId)).ok, true)
+})
+
+test('stopping the queue prevents a late writeback and subsequent dispatch', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const first = await waiting(harness, 0)
+  assert.equal((await harness.dmsMessage('STOP')).run.status, 'stopped')
+  assert.equal((await harness.apply(first.batchId)).ok, false)
+  harness.fireAlarm()
+  const stopped = await harness.status()
+  assert.equal(stopped.cursor, 0)
+  assert.equal(harness.requests.apply.length, 0)
+  assert.equal(harness.requests.matrix.length, 1)
+})
+
+test('only one send can be claimed and the claim survives a worker restart', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start([1])).ok, true)
+  const run = await waiting(harness, 0)
+  const { task } = await harness.selection('GET_TASK')
+  const claim = { batchId: run.batchId, createdAt: task.createdAt }
+  const claims = await Promise.all([
+    harness.selection('CLAIM_SEND', claim),
+    harness.selection('CLAIM_SEND', claim)
+  ])
+  assert.equal(claims.filter(result => result.ok).length, 1)
+  harness.startWorker({ clearSession: true })
+  assert.equal((await harness.selection('CLAIM_SEND', claim)).ok, false)
+  const restored = await harness.selection('GET_TASK')
+  assert.equal(restored.task?.batchId, run.batchId)
+  assert.equal(restored.task?.submissionState, 'attempted')
+  assert.equal(harness.dispatches.length, 1)
+  assert.equal((await harness.apply(run.batchId)).ok, true)
+})
+
+test('retries an attempted group only after exact proof confirms no send occurred', async () => {
+  const harness = makeHarness()
+  assert.equal((await harness.start([1])).ok, true)
+  const run = await waiting(harness, 0)
+  const { task } = await harness.selection('GET_TASK')
+  const scope = {
+    runId: run.runId,
+    batchId: run.batchId,
+    createdAt: task.createdAt,
+    draftMatches: true,
+    attachmentsMatch: true,
+    sendReady: true,
+    userTurn: false,
+    assistantTurn: false
+  }
+  assert.equal((await harness.selection('CLAIM_SEND', {
+    batchId: run.batchId, createdAt: task.createdAt
+  })).ok, true)
+
+  const invalidProofs = [
+    { ...scope, draftMatches: false },
+    { ...scope, attachmentsMatch: false },
+    { ...scope, sendReady: false },
+    { ...scope, userTurn: true },
+    { ...scope, assistantTurn: true },
+    { ...scope, runId: 'stale-run' },
+    { ...scope, batchId: 'CS-STALE000000' },
+    { ...scope, createdAt: task.createdAt - 1 }
+  ]
+  for (const proof of invalidProofs) {
+    assert.equal((await harness.selection('RETRY_UNSENT', proof)).ok, false)
+  }
+  assert.equal((await harness.selection('GET_TASK')).task?.submissionState, 'attempted')
+  const conversationUrl = 'https://chatgpt.com/c/already-created'
+  harness.navigateSelectionTab(conversationUrl)
+  assert.equal((await harness.selection('PROGRESS', {
+    batchId: run.batchId, createdAt: task.createdAt, phase: 'waiting',
+    message: '等待回复', parsedCount: 0, conversationUrl
+  })).ok, true)
+  assert.equal((await harness.selection('RETRY_UNSENT', scope)).ok, false)
+  assert.equal((await harness.status()).conversationUrl, conversationUrl)
+
+  const clean = makeHarness()
+  assert.equal((await clean.start([1])).ok, true)
+  const cleanRun = await waiting(clean, 0)
+  const { task: cleanTask } = await clean.selection('GET_TASK')
+  const cleanProof = { ...scope, runId: cleanRun.runId, batchId: cleanRun.batchId, createdAt: cleanTask.createdAt }
+  assert.equal((await clean.selection('CLAIM_SEND', {
+    batchId: cleanRun.batchId, createdAt: cleanTask.createdAt
+  })).ok, true)
+
+  assert.equal((await clean.selection('RETRY_UNSENT', cleanProof)).ok, true)
+  const retried = await clean.selection('GET_TASK')
+  assert.equal(retried.task?.submissionState, '')
+  assert.equal((await clean.status()).phase, 'retrying')
+  assert.equal((await clean.selection('CLAIM_SEND', {
+    batchId: cleanRun.batchId, createdAt: cleanTask.createdAt
+  })).ok, true)
+  assert.equal((await clean.selection('CLAIM_SEND', {
+    batchId: cleanRun.batchId, createdAt: cleanTask.createdAt
+  })).ok, false)
+  assert.equal(clean.dispatches.length, 1)
+  assert.equal(clean.requests.apply.length, 0)
+})
+
+test('migration counts a previously applied matrix and starts at the next group', async () => {
+  const harness = makeHarness()
+  const batchId = 'CS-OLD123456789'
+  harness.seedMatrix(batchId, ids(18), true)
+  const started = await harness.start(ids(19), { batchId })
+  assert.equal(started.ok, true)
+  await harness.eventually(() => harness.fills.length > 0, 'dispatching only the remaining group')
+  const next = await harness.status()
+  assert.equal(next.cursor, 18)
+  assert.equal(next.updated, 18)
+  assert.notEqual(next.batchId, batchId)
+  assert.deepEqual(harness.requests.matrix.map(request => request.candidateIds), [[19]])
+  assert.deepEqual(harness.requests.apply, [])
+  assert.equal(harness.dispatches.length, 1)
+})
+
+test('migration resumes the saved ChatGPT conversation without obtaining another send claim', async () => {
+  const harness = makeHarness()
+  const batchId = 'CS-OLD123456789'
+  const conversationUrl = 'https://chatgpt.com/c/previous-conversation'
+  harness.seedMatrix(batchId, [1])
+  const started = await harness.start([1], { batchId, conversationUrl })
+  assert.equal(started.ok, true)
+  const next = await waiting(harness, 0)
+  assert.equal(next.batchId, batchId)
+  const { task } = await harness.selection('GET_TASK')
+  assert.equal(task.submissionState, 'attempted')
+  assert.equal((await harness.selection('CLAIM_SEND', { batchId, createdAt: task.createdAt })).ok, false)
+  assert.deepEqual(harness.dispatches.map(tab => tab.url), [conversationUrl])
+  assert.deepEqual(harness.requests.matrix, [])
+  assert.equal((await harness.apply(batchId)).ok, true)
+})
+
+test('progress snapshots validate the sender, group, phase, and conversation URL', async () => {
+  const harness = makeHarness()
+  const unrelated = harness.addUnrelatedChat()
+  assert.equal((await harness.start(ids(19))).ok, true)
+  const run = await waiting(harness, 0)
+  const { task } = await harness.selection('GET_TASK')
+  const scope = { batchId: run.batchId, createdAt: task.createdAt }
+  const progress = { ...scope, phase: 'partial', message: '评级 3/18', parsedCount: 3 }
+  const before = await harness.status()
+  await harness.selection('PROGRESS', progress, unrelated.id)
+  await harness.selection('PROGRESS', { ...progress, phase: 'invalid-phase' })
+  await harness.selection('PROGRESS', { ...progress, createdAt: task.createdAt - 10 })
+  assert.equal((await harness.status()).revision, before.revision)
+  assert.equal((await harness.selection('CLAIM_SEND', scope)).ok, true)
+  const conversationUrl = 'https://chatgpt.com/c/current-conversation'
+  harness.navigateSelectionTab(conversationUrl)
+  await harness.selection('PROGRESS', { ...progress, conversationUrl: 'https://chatgpt.com/c/unrelated' })
+  const first = await harness.status()
+  assert.equal(first.phase, 'partial')
+  assert.equal(first.parsedCount, 3)
+  assert.equal(first.expectedCount, 18)
+  assert.equal(first.conversationUrl, '')
+  assert(first.lastActivityAt > 0)
+  assert(first.phaseHistory.some(entry => entry.phase === 'partial'))
+  await harness.selection('PROGRESS', { ...progress, phase: 'generating', parsedCount: 99, conversationUrl })
+  const second = await harness.status()
+  assert.equal(second.conversationUrl, conversationUrl)
+  assert.equal(second.parsedCount, 18)
+  assert(second.revision > first.revision)
+})

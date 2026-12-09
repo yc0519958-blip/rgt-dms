@@ -1,0 +1,39 @@
+# Dependencies & build
+frontend/node_modules/
+frontend/dist/
+backend/target/
+.tools/
+tools/
+
+# Cached product images (regenerable locally; keep repo small for ChatGPT)
+frontend/public/fyndiq-images/
+frontend/public/candidate-images/
+
+# Local business database & exports
+data/
+export-rgt-no-tk/
+
+# Secrets & env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+
+# Logs & temp
+*.log
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS / misc
+*.lock.db
+*.mv.db.bak

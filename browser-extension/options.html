@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>RGT 抓取设置</title>
+  <style>
+    :root {
+      --brand: #c62828;
+      --bg: #faf5f5;
+      --text: #2a1c1c;
+    }
+    body {
+      margin: 0;
+      min-width: 360px;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    h1 { margin: 0 0 12px; font-size: 18px; color: var(--brand); }
+    label { display: block; font-size: 12px; margin: 10px 0 4px; color: #7a5f5f; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      height: 36px;
+      border: 1px solid #eddada;
+      border-radius: 8px;
+      padding: 0 10px;
+    }
+    .row { display: flex; gap: 8px; margin-top: 14px; }
+    button {
+      flex: 1;
+      height: 36px;
+      border: none;
+      border-radius: 8px;
+      background: var(--brand);
+      color: #fff;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.secondary { background: #8e1b1b; }
+    .hint { margin-top: 10px; font-size: 12px; color: #8a6a6a; line-height: 1.5; }
+    .ok { color: #1b7a3d; }
+    .err { color: #c62828; }
+    #msg { margin-top: 10px; font-size: 13px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <h1>RGT 抓取插件设置</h1>
+  <label>后端地址</label>
+  <input id="apiBase" placeholder="http://localhost:8080" />
+  <label>用户名</label>
+  <input id="username" value="admin" />
+  <label>密码</label>
+  <input id="password" type="password" value="admin123" />
+  <label>Token（登录后自动填写）</label>
+  <input id="token" placeholder="JWT" />
+  <h1 style="margin-top:18px;font-size:15px">铺货筛选（类目/搜索页）</h1>
+  <label>价格下限（按当前站点本币）</label>
+  <input id="minPrice" type="number" min="0" step="0.5" />
+  <label>价格上限（按当前站点本币）</label>
+  <input id="maxPrice" type="number" min="0" step="0.5" />
+  <label>最低评分（Amazon 星级）</label>
+  <input id="minRating" type="number" min="0" max="5" step="0.1" />
+  <label>评论数下限</label>
+  <input id="minReviews" type="number" min="0" step="1" />
+  <label>评论数上限（过高偏红海）</label>
+  <input id="maxReviews" type="number" min="0" step="1" />
+  <label>父体近30天销量下限（需卖家精灵数据）</label>
+  <input id="minMonthlySales" type="number" min="0" step="1" />
+  <label>在售卖家数上限（需卖家精灵数据）</label>
+  <input id="maxSellerCount" type="number" min="0" step="1" />
+  <div class="row">
+    <button id="loginBtn">重新连接 / 换号</button>
+    <button id="saveBtn" class="secondary">仅保存</button>
+  </div>
+  <div id="msg"></div>
+  <div class="hint">
+    价格区间按当前 Amazon 站点展示的本币比较（如美国 USD、英国 GBP、日本 JPY）；切换站点时请相应调整阈值。评分/评论优先读 Amazon 卡片，卖家精灵提供销量与卖家数参考。<br />
+    默认自动连接系统账号 admin / admin123，一般无需手动登录。<br />
+    1. 先启动 RGT 后端（8080）<br />
+    2. DMS 可在 Edge；1688 图搜须在 <b>Chrome</b> 已登录 1688（MTOP 上传得 imageId 后直开结果）<br />
+    3. 图搜结果页可自动抓前 3 条同款详情入库（也可点「抓取前3条」）<br />
+    4. 打开 1688 详情：抓变体原价/成交价/阶梯价与属性运费进 attrs<br />
+    5. 打开亚马逊详情页点「抓取数据」入库<br />
+    6. 打开亚马逊类目/搜索页点「抓取本页」：卡片入候选数据；筛选结合价格、评分、评论、卖家精灵销量和卖家数，可复制清单<br />
+    7. 重新加载扩展后确认版本 ≥ 1.3.0
+  </div>
+  <script src="options.js"></script>
+</body>
+</html>

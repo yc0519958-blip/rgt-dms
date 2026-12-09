@@ -1,0 +1,122 @@
+{
+  "manifest_version": 3,
+  "name": "RGT 商品抓取",
+  "version": "1.7.22",
+  "description": "亚马逊类目页铺货筛选、详情及 1688 抓取、ChatGPT 候选矩阵自动选品",
+  "permissions": ["storage", "activeTab", "tabs", "scripting", "alarms", "downloads", "clipboardWrite", "clipboardRead"],
+  "web_accessible_resources": [
+    {
+      "resources": ["content/page-bridge-1688.js"],
+      "matches": ["*://*.1688.com/*"]
+    }
+  ],
+  "host_permissions": [
+    "*://chatgpt.com/*",
+    "*://chat.openai.com/*",
+    "*://*.amazon.com/*",
+    "*://*.amazon.co.uk/*",
+    "*://*.amazon.de/*",
+    "*://*.amazon.fr/*",
+    "*://*.amazon.it/*",
+    "*://*.amazon.es/*",
+    "*://*.amazon.ca/*",
+    "*://*.amazon.co.jp/*",
+    "*://*.amazon.com.au/*",
+    "*://*.amazon.nl/*",
+    "*://*.amazon.se/*",
+    "*://*.amazon.pl/*",
+    "*://*.amazon.com.be/*",
+    "*://*.amazon.com.mx/*",
+    "*://*.amazon.in/*",
+    "*://*.amazon.ae/*",
+    "*://*.amazon.sa/*",
+    "*://*.amazon.sg/*",
+    "*://*.amazon.com.br/*",
+    "*://*.temu.com/*",
+    "*://*.1688.com/*",
+    "*://h5api.m.1688.com/*",
+    "*://*.alicdn.com/*",
+    "*://m.media-amazon.com/*",
+    "*://*.media-amazon.com/*",
+    "http://localhost:8080/*",
+    "http://127.0.0.1:8080/*",
+    "http://localhost:5173/*",
+    "http://127.0.0.1:5173/*"
+  ],
+  "externally_connectable": {
+    "matches": [
+      "http://127.0.0.1:5173/*",
+      "http://localhost:5173/*"
+    ]
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_page": "options.html",
+  "action": {
+    "default_title": "RGT 抓取设置",
+    "default_popup": "options.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.amazon.com/*",
+        "*://*.amazon.co.uk/*",
+        "*://*.amazon.de/*",
+        "*://*.amazon.fr/*",
+        "*://*.amazon.it/*",
+        "*://*.amazon.es/*",
+        "*://*.amazon.ca/*",
+        "*://*.amazon.co.jp/*",
+        "*://*.amazon.com.au/*",
+        "*://*.amazon.nl/*",
+        "*://*.amazon.se/*",
+        "*://*.amazon.pl/*",
+        "*://*.amazon.com.be/*",
+        "*://*.amazon.com.mx/*",
+        "*://*.amazon.in/*",
+        "*://*.amazon.ae/*",
+        "*://*.amazon.sa/*",
+        "*://*.amazon.sg/*",
+        "*://*.amazon.com.br/*"
+      ],
+      "js": ["content/amazon.js"],
+      "css": ["content/button.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["*://*.temu.com/*"],
+      "js": ["content/temu.js"],
+      "css": ["content/button.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["*://*.1688.com/*"],
+      "js": ["content/alibaba-mtop.js", "content/alibaba1688.js"],
+      "css": ["content/button.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://127.0.0.1:5173/*",
+        "http://localhost:5173/*"
+      ],
+      "js": ["content/dms-bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "*://chatgpt.com/*",
+        "*://chat.openai.com/*"
+      ],
+      "js": ["content/chatgpt-selection.js"],
+      "css": ["content/button.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

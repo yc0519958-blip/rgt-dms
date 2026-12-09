@@ -1,0 +1,83 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: rgt-dms
+  profiles:
+    active: local
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+
+rgt:
+  jwt:
+    secret: ${RGT_JWT_SECRET:RgtDmsLocalDevSecretKeyMustBeAtLeast32BytesLong!!}
+    expire-hours: 24
+  crawl:
+    worker-threads: 4
+    default-rate-limit-ms: 500
+  redis:
+    enabled: ${RGT_REDIS_ENABLED:false}
+  ai-match:
+    dispatch-enabled: ${RGT_AI_MATCH_DISPATCH:true}
+    project-root: ${RGT_PROJECT_ROOT:}
+
+logging:
+  level:
+    com.rgt.dms: INFO
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+  datasource:
+    url: jdbc:h2:file:../data/rgt-dms;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;AUTO_SERVER=TRUE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 100
+        order_inserts: true
+        order_updates: true
+
+---
+spring:
+  config:
+    activate:
+      on-profile: postgres
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:rgt_dms}
+    username: ${DB_USER:rgt}
+    password: ${DB_PASSWORD:rgt123}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        jdbc:
+          batch_size: 200
+        order_inserts: true
+        order_updates: true
+
+rgt:
+  redis:
+    enabled: true

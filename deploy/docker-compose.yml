@@ -1,0 +1,41 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: rgt-postgres
+    environment:
+      POSTGRES_DB: rgt_dms
+      POSTGRES_USER: rgt
+      POSTGRES_PASSWORD: rgt123
+    ports:
+      - "5432:5432"
+    volumes:
+      - rgt_pg_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7
+    container_name: rgt-redis
+    ports:
+      - "6379:6379"
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: ../deploy/Dockerfile.backend
+    container_name: rgt-backend
+    environment:
+      SPRING_PROFILES_ACTIVE: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: rgt_dms
+      DB_USER: rgt
+      DB_PASSWORD: rgt123
+      REDIS_HOST: redis
+      RGT_REDIS_ENABLED: "false"
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+      - redis
+
+volumes:
+  rgt_pg_data:

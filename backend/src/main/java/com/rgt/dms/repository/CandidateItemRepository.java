@@ -1,0 +1,123 @@
+package com.rgt.dms.repository;
+
+import com.rgt.dms.domain.entity.CandidateItem;
+import com.rgt.dms.domain.enums.Platform;
+import com.rgt.dms.domain.enums.SelectionGrade;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+
+public interface CandidateItemRepository extends JpaRepository<CandidateItem, Long> {
+
+    Optional<CandidateItem> findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(Platform platform, String site, String referenceAsin);
+
+    @Query("""
+            SELECT UPPER(c.referenceAsin) FROM CandidateItem c
+            WHERE c.platform = :platform
+              AND (:site IS NULL OR c.site = :site OR c.site IS NULL)
+              AND UPPER(c.referenceAsin) IN :asins
+            """)
+    List<String> findExistingReferenceAsins(@Param("platform") Platform platform,
+                                            @Param("site") String site,
+                                            @Param("asins") Collection<String> asins);
+
+    String FILTERS = """
+            FROM CandidateItem c
+            WHERE (:platform IS NULL OR c.platform = :platform)
+              AND (:grade IS NULL OR c.selectionGrade = :grade
+                   OR (:pendingIncludesNull = true AND c.selectionGrade IS NULL))
+              AND (:withImage = false OR (c.mainImageUrl IS NOT NULL AND TRIM(c.mainImageUrl) <> ''))
+              AND (:visualGroup IS NULL OR c.visualGroup = :visualGroup)
+              AND (:onlyGrouped = false OR (c.visualGroup IS NOT NULL AND TRIM(c.visualGroup) <> ''))
+              AND (:pattern IS NULL OR c.id = :id
+                   OR LOWER(c.di) LIKE :pattern ESCAPE '!'
+                   OR LOWER(c.title) LIKE :pattern ESCAPE '!'
+                   OR LOWER(c.category) LIKE :pattern ESCAPE '!'
+                   OR LOWER(c.referenceAsin) LIKE :pattern ESCAPE '!'
+                   OR LOWER(c.productDirection) LIKE :pattern ESCAPE '!'
+                   OR LOWER(c.site) LIKE :pattern ESCAPE '!'
+                   OR LOWER(c.visualGroup) LIKE :pattern ESCAPE '!')
+            """;
+    /** Grouped rows first (G01…), then ungrouped; within group keep newest. */
+    String ORDER = """
+             ORDER BY CASE WHEN c.visualGroup IS NULL OR TRIM(c.visualGroup) = '' THEN '~~~' ELSE c.visualGroup END ASC,
+                      c.updatedAt DESC, c.id DESC
+            """;
+
+    @Query(value = "SELECT c " + FILTERS + ORDER, countQuery = "SELECT COUNT(c) " + FILTERS)
+    Page<CandidateItem> search(@Param("platform") Platform platform,
+                               @Param("pattern") String pattern,
+                               @Param("id") Long id,
+                               @Param("grade") SelectionGrade grade,
+                               @Param("pendingIncludesNull") boolean pendingIncludesNull,
+                               @Param("withImage") boolean withImage,
+                               @Param("visualGroup") String visualGroup,
+                               @Param("onlyGrouped") boolean onlyGrouped,
+                               Pageable pageable);
+
+    @Query("SELECT c.id " + FILTERS + ORDER)
+    List<Long> searchIds(@Param("platform") Platform platform,
+                         @Param("pattern") String pattern,
+                         @Param("id") Long id,
+                         @Param("grade") SelectionGrade grade,
+                         @Param("pendingIncludesNull") boolean pendingIncludesNull,
+                         @Param("withImage") boolean withImage,
+                         @Param("visualGroup") String visualGroup,
+                         @Param("onlyGrouped") boolean onlyGrouped);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM CandidateItem c WHERE c.id IN :ids ORDER BY c.id")
+    List<CandidateItem> lockByIds(@Param("ids") Collection<Long> ids);
+
+    long countByIdInAndSelectionBatchId(Collection<Long> ids, String batchId);
+
+    long deleteByPlatform(Platform platform);
+
+    long countByPlatform(Platform platform);
+
+    List<CandidateItem> findByPlatformAndMainImageUrlIsNotNullOrderByIdAsc(Platform platform);
+
+    List<CandidateItem> findBySelectionGradeOrderByIdAsc(SelectionGrade selectionGrade);
+
+    List<CandidateItem> findByIdInAndSelectionGrade(Collection<Long> ids, SelectionGrade selectionGrade);
+
+    @Query("""
+            SELECT c FROM CandidateItem c
+            WHERE c.mainImageUrl IS NOT NULL AND TRIM(c.mainImageUrl) <> ''
+            ORDER BY c.id ASC
+            """)
+    List<CandidateItem> findAllWithMainImageOrderByIdAsc();
+
+    @Modifying(clearAutomatically = true)
+    @Query("UPDATE CandidateItem c SET c.visualGroup = NULL WHERE (:platform IS NULL OR c.platform = :platform)")
+    int clearVisualGroups(@Param("platform") Platform platform);
+
+    @Query("""
+            SELECT c FROM CandidateItem c
+            WHERE (:platform IS NULL OR c.platform = :platform)
+              AND (c.selectionGrade IS NULL OR c.selectionGrade = :pending)
+            ORDER BY c.id ASC
+            """)
+    List<CandidateItem> findPendingForRuleDisqualify(@Param("platform") Platform platform,
+                                                     @Param("pending") SelectionGrade pending);
+
+    @Query("""
+            SELECT c FROM CandidateItem c
+            WHERE (:platform IS NULL OR c.platform = :platform)
+              AND c.selectionGrade = :grade
+              AND c.selectionNote IN :notes
+            ORDER BY c.id ASC
+            """)
+    List<CandidateItem> findByPlatformAndGradeAndNotes(@Param("platform") Platform platform,
+                                                       @Param("grade") SelectionGrade grade,
+                                                       @Param("notes") Collection<String> notes);
+}

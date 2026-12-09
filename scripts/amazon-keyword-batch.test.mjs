@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import vm from 'node:vm'
+
+const source = readFileSync(new URL('../browser-extension/background.js', import.meta.url), 'utf8')
+  .replace("importScripts('selection-autorun.js')", '')
+  .replace(/\r?\nstartImageSearchPolling\(\)\r?\ninitializeAutorun\(\)/, '\n')
+  .replaceAll('startImageSearchPolling()\r\n  scheduleAmazonBatchUpdate()', 'scheduleAmazonBatchUpdate()')
+const storageKey = 'rgtAmazonSearchBatch'
+const alarmName = 'rgt-amazon-keyword-batch'
+const page = { url: 'http://localhost:5173/crawl', tab: { id: 1, windowId: 7 } }
+const immediate = () => new Promise(resolve => setImmediate(resolve))
+
+function createEvent() {
+  let listener
+  return {
+    addListener(fn) { listener = fn },
+    emit(...args) { return listener?.(...args) }
+  }
+}
+
+function createHarness() {
+  let time = Date.now()
+  class TestDate extends Date {
+    static now() { return time }
+  }
+
+  const values = {}
+  const tabs = new Map([[1, { id: 1, windowId: 7, url: page.url }]])
+  const alarms = new Set()
+  const sent = []
+  let nextTabId = 2
+  let maximumAmazonTabs = 0
+  let events
+
+  function installWorker() {
+    events = Object.fromEntries(
+      ['onMessage', 'onMessageExternal', 'onInstalled', 'onStartup', 'onRemoved', 'onAlarm']
+        .map(name => [name, createEvent()])
+    )
+    const chrome = {
+      runtime: events,
+      alarms: {
+        onAlarm: events.onAlarm,
+        async create(name) { alarms.add(name) },
+        async clear(name) { alarms.delete(name) }
+      },
+      storage: {
+        local: {
+          async get(keys) {
+            return Object.fromEntries(keys.map(key => [key, structuredClone(values[key])]))
+          },
+          async set(entries) {
+            await immediate()
+            Object.assign(values, structuredClone(entries))
+          }
+        }
+      },
+      tabs: {
+        onRemoved: events.onRemoved,
+        async create(options) {
+          const tab = { ...options, id: nextTabId++ }
+          tabs.set(tab.id, tab)
+          maximumAmazonTabs = Math.max(maximumAmazonTabs, tabs.size - 1)
+          return { ...tab }
+        },
+        async get(tabId) {
+          if (!tabs.has(tabId)) throw new Error('Missing tab')
+          return { ...tabs.get(tabId) }
+        },
+        async update(tabId, changes) {
+          if (!tabs.has(tabId)) throw new Error('Missing tab')
+          Object.assign(tabs.get(tabId), changes)
+        },
+        async remove(tabId) {
+          tabs.delete(tabId)
+          events.onRemoved.emit(tabId)
+        },
+        async query() { return [] },
+        async sendMessage(tabId, message) {
+          sent.push({ tabId, ...structuredClone(message) })
+          return { ok: true }
+        }
+      }
+    }
+    vm.runInNewContext(source, {
+      chrome, URL, console, Date: TestDate, setInterval() {},
+      AUTORUN_CONTROLS: new Set()
+    })
+  }
+
+  function message(type, payload, sender = page, requestId, external = false) {
+    return new Promise((resolve, reject) => {
+      const event = events[external ? 'onMessageExternal' : 'onMessage']
+      const handled = event.emit({
+        type: `RGT_AMAZON_BATCH_${type}`, payload, requestId
+      }, sender, resolve)
+      if (handled !== true) reject(new Error(`Unhandled message ${type}`))
+    })
+  }
+
+  async function until(read, description) {
+    for (let attempt = 0; attempt < 2500; attempt++) {
+      const value = read()
+      if (value) return value
+      await immediate()
+    }
+    assert.fail(`Timed out while waiting for ${description}`)
+  }
+
+  function senderFor(task) {
+    return { tab: tabs.get(task.tabId), url: tabs.get(task.tabId)?.url }
+  }
+
+  function resultFor(task, result = {}) {
+    return { batchId: values[storageKey].batchId, taskId: task.taskId, ...result }
+  }
+
+  async function ready(task) {
+    const sender = senderFor(task)
+    assert.equal((await message('TAB_READY', undefined, sender)).task.taskId, task.taskId)
+    assert.equal((await message('READY', resultFor(task), sender)).ok, true)
+  }
+
+  async function complete(task) {
+    await until(() => sent.some(item => item.payload?.taskId === task.taskId), 'foreground dispatch')
+    const sender = senderFor(task)
+    for (let pageNumber = 1; pageNumber <= 3; pageNumber++) {
+      assert.equal((await message('PROGRESS', resultFor(task, {
+        pagesDone: pageNumber,
+        itemCount: pageNumber * 9
+      }), sender)).ok, true)
+    }
+    assert.equal((await message('TASK_FINISHED', resultFor(task, {
+      ok: true,
+      itemCount: 27,
+      ingestedCount: 27,
+      sellerSpriteCount: 18
+    }), sender)).ok, true)
+  }
+
+  return {
+    alarms, complete, get events() { return events }, get maximumAmazonTabs() { return maximumAmazonTabs },
+    message, page, ready, senderFor, sent, tabs, get values() { return values },
+    async tickAlarm() { time += 65000; events.onAlarm.emit({ name: alarmName }) },
+    installWorker, until
+  }
+}
+
+test('serializes a 100-keyword batch, recovers after restart, and advances past failed pages', async () => {
+  const harness = createHarness()
+  harness.installWorker()
+  const keywords = Array.from({ length: 100 }, (_, index) => `home product ${index + 1}`)
+
+  const [internal, external] = await Promise.all([
+    harness.message('START', { keywords, site: 'US', startPage: 1, endPage: 3 }, harness.page, 'same-request'),
+    harness.message('START', { keywords }, harness.page, 'same-request', true)
+  ])
+  assert.equal(internal.schedulerVersion, 2)
+  assert.equal(external.batch.batchId, internal.batch.batchId)
+  assert.equal(internal.batch.tasks.length, 100)
+
+  const batchId = internal.batch.batchId
+  const currentBatch = () => harness.values[storageKey]
+  await harness.until(() => currentBatch().tasks.filter(task => task.status === 'LOADING').length === 10
+    && harness.tabs.get(currentBatch().tasks[9].tabId)?.url.startsWith('https:'), 'first ten search tabs')
+
+  const tasks = currentBatch().tasks.slice(1, 10)
+  const unrelated = {
+    url: 'https://www.amazon.com/s?k=home+product+2',
+    tab: { id: 999 }
+  }
+  assert.equal((await harness.message('READY', {
+    batchId: batchId, taskId: tasks[0].taskId
+  }, unrelated)).ok, false)
+  await Promise.all(tasks.map(task => harness.ready(task)))
+  await harness.until(() => harness.sent.length > 0, 'first keyword dispatch')
+  assert.deepEqual(
+    [harness.sent[0].payload.keyword, harness.sent[0].payload.startPage, harness.sent[0].payload.endPage],
+    ['home product 2', 1, 3]
+  )
+
+  harness.installWorker()
+  assert.equal((await harness.message('STATUS')).batch.activeTaskId, tasks[0].taskId)
+  const closed = currentBatch().tasks[9]
+  harness.tabs.delete(closed.tabId)
+  harness.events.onRemoved.emit(closed.tabId)
+  await harness.tickAlarm()
+  await harness.until(() => currentBatch().tasks[0].status === 'FAILED'
+    && currentBatch().tasks[9].status === 'FAILED', 'timeout reconciliation')
+  assert.match(currentBatch().tasks[0].error, /未就绪/)
+  assert.match(currentBatch().tasks[9].error, /已关闭/)
+
+  let attempts = 0
+  while (currentBatch().status === 'RUNNING' && attempts++ < 300) {
+    const loading = currentBatch().tasks.filter(task =>
+      task.status === 'LOADING' && harness.tabs.get(task.tabId)?.url?.startsWith('https:')
+    )
+    if (loading.length) await Promise.all(loading.map(task => harness.ready(task)))
+    const active = currentBatch().tasks.find(task => task.status === 'RUNNING')
+    if (active) await harness.complete(active)
+    else await immediate()
+  }
+
+  assert.equal(currentBatch().status, 'COMPLETED', JSON.stringify(currentBatch().tasks.map(task => [task.keyword, task.status, task.error])))
+  assert.equal(currentBatch().tasks.filter(task => task.status === 'COMPLETED').length, 98)
+  assert.equal(currentBatch().tasks.reduce((sum, task) => sum + (Number(task.pagesDone) || 0), 0), 294)
+  assert.equal(currentBatch().tasks.reduce((sum, task) => sum + (Number(task.ingestedCount) || 0), 0), 2646)
+  assert.equal(currentBatch().batchId, batchId)
+  assert.equal(harness.maximumAmazonTabs, 10)
+  await harness.until(() => !harness.alarms.has(alarmName) && harness.tabs.size === 1, 'tab cleanup')
+})
+
+test('attaches pending groups from the previously saved ten-keyword UI queue', async () => {
+  const harness = createHarness()
+  harness.installWorker()
+  const initial = await harness.message('START', {
+    keywords: ['coasters', 'trays'], site: 'US', startPage: 2, endPage: 3
+  }, harness.page, 'legacy-start')
+
+  const resumed = await harness.message('START', {
+    resumeBatchId: initial.batch.batchId, keywords: ['COASTERS', 'holders']
+  }, harness.page, 'legacy-resume')
+  assert.equal(resumed.batch.tasks.length, 3)
+  assert.deepEqual([resumed.batch.startPage, resumed.batch.endPage], [2, 3])
+
+  const retried = await harness.message('START', {
+    resumeBatchId: initial.batch.batchId, keywords: ['holders']
+  }, harness.page, 'legacy-retry')
+  assert.equal(retried.batch.tasks.length, 3)
+  const blocked = await harness.message('START', { keywords: ['new keyword'] }, harness.page, 'blocked-start')
+  assert.equal(blocked.ok, false)
+  assert.match(blocked.error, /已有关键词批量任务正在运行/)
+})
