@@ -48,6 +48,10 @@ public class AmazonCandidateBackfill implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         long afterId = 0;
+        long keywordCursor = 0;
+        do {
+            keywordCursor = candidates.backfillKeywordPage(keywordCursor);
+        } while (keywordCursor != 0);
         int synced = 0;
         int failed = 0;
         while (true) {

@@ -7,6 +7,9 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.time.Instant;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import org.hibernate.annotations.BatchSize;
 
 @Getter
 @Setter
@@ -51,6 +54,18 @@ public class CandidateItem {
 
     @Column(length = 200)
     private String productDirection;
+
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "candidate_search_keywords", joinColumns = @JoinColumn(name = "candidate_id"))
+    @Column(name = "keyword", nullable = false, columnDefinition = "text")
+    @BatchSize(size = 100)
+    private Set<String> searchKeywords = new LinkedHashSet<>();
+
+    public void addSearchKeyword(String keyword) {
+        if (keyword == null || keyword.isBlank()) return;
+        String term = keyword.trim();
+        if (searchKeywords.stream().noneMatch(term::equalsIgnoreCase)) searchKeywords.add(term);
+    }
 
     /** Full source snapshot for marketplace-specific fields that do not fit the common candidate columns. */
     @Column(columnDefinition = "text")

@@ -1831,39 +1831,8 @@
     return out
   }
 
-  async function existingCandidateAsins(asins, site) {
-    const list = (asins || []).map((asin) => String(asin || '').trim().toUpperCase()).filter(Boolean)
-    if (!list.length) return new Set()
-    const result = await chrome.runtime.sendMessage({
-      type: 'RGT_CANDIDATE_ASINS_EXISTS',
-      payload: { platform: 'AMAZON', site: site || null, asins: list }
-    })
-    if (!result || !result.ok) {
-      throw new Error((result && result.error) || '查询已有候选 ASIN 失败')
-    }
-    return new Set((result.data?.existing || []).map((asin) => String(asin).toUpperCase()))
-  }
-
-  async function filterNewSearchItems(items) {
-    const site = marketplaceZipConfig()?.site
-      || (items.find((item) => item?.attrs?.site)?.attrs?.site)
-      || null
-    const existing = await existingCandidateAsins(items.map((item) => item.platformProductId), site)
-    const fresh = []
-    let skipped = 0
-    for (const item of items) {
-      const asin = String(item.platformProductId || '').toUpperCase()
-      if (existing.has(asin)) {
-        skipped += 1
-        continue
-      }
-      fresh.push(item)
-    }
-    return { items: fresh, skippedCount: skipped, site }
-  }
-
   async function ingestSearchItems(items, onProgress) {
-    let count = 0
+    const inserted = new Set()
     let skipped = 0
     for (const group of chunk(items, 20)) {
       const result = await chrome.runtime.sendMessage({
@@ -1883,11 +1852,11 @@
       }
       for (const receipt of receipts) {
         if (receipt.skipped) skipped += 1
-        else count += 1
+        else inserted.add(String(receipt.platformProductId).toUpperCase())
       }
-      if (onProgress) await onProgress(count, skipped)
+      if (onProgress) await onProgress(inserted.size, skipped)
     }
-    return { ingested: count, skipped }
+    return { inserted, skipped }
   }
 
   async function readAmazonBatchControl() {
@@ -2019,29 +1988,24 @@
 
   async function finishSearchScrape(btn, items, doEnrich, resultMeta) {
     if (!items.length) throw new Error('未识别到搜索结果，请确认页面已加载完成')
-    setBtnState(btn, '去重过滤中...', null, true)
-    const filtered = await filterNewSearchItems(items)
-    const fresh = filtered.items
-    let skippedCount = filtered.skippedCount
+    setBtnState(btn, '保存商品及搜索关键词...', null, true)
+    const { inserted, skipped: skippedCount } = await ingestSearchItems(items, resultMeta?.onIngestProgress)
+    const fresh = items.filter(item => inserted.has(String(item.platformProductId).toUpperCase()))
+    const ingested = inserted.size
     const collectedCount = items.length
     const pageRange = resultMeta
       ? '第' + resultMeta.startPage + '–' + (resultMeta.endPage === 0 ? '末页' : resultMeta.endPage) + '页'
       : ''
     if (!fresh.length) {
-      const msg = `采集 ${collectedCount} 条 · 全部已存在已跳过` + (pageRange ? ` · ${pageRange}` : '')
+      const msg = `采集 ${collectedCount} 条 · 均为已有商品` + (pageRange ? ` · ${pageRange}` : '')
       showSearchPanel(items, { message: msg, collectedCount })
-      setBtnState(btn, '已跳过', 'rgt-ok', true)
-      if (resultMeta?.onIngestProgress) await resultMeta.onIngestProgress(0, skippedCount)
+      setBtnState(btn, '已同步', 'rgt-ok', true)
       return { ingested: 0, skipped: skippedCount }
     }
-    setBtnState(btn, '入库中...', null, true)
-    const ingestResult = await ingestSearchItems(fresh, resultMeta?.onIngestProgress)
-    skippedCount += ingestResult.skipped || 0
-    const ingested = ingestResult.ingested
     const rec = fresh.filter((x) => x.attrs && x.attrs.listingGrade === 'recommend')
     const ssSummary = summarizeSellerSprite(fresh)
     let extraMsg = `采集 ${collectedCount} 条 · 新入库 ${ingested} 条`
-    if (skippedCount) extraMsg += ` · 跳过已有 ${skippedCount} 条`
+    if (skippedCount) extraMsg += ` · 已有商品 ${skippedCount} 条`
     extraMsg += (pageRange ? ` · ${pageRange}` : '')
       + ' · 卖家精灵完整 ' + ssSummary.hit + '/' + fresh.length
     if (doEnrich && rec.length) {

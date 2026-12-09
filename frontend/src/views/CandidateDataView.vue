@@ -25,6 +25,8 @@
         @keyup.enter="onSearchEnter"
         @clear="reload"
       />
+      <el-input v-model="filters.keyword" clearable placeholder="完整搜索关键词" style="width: 200px"
+        @keyup.enter="onSearchEnter" @clear="reload" />
       <el-input
         v-model="filters.q"
         clearable
@@ -104,6 +106,13 @@
             @click.stop="onThumbClick(row)"
           />
           <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="搜索关键词" min-width="160">
+        <template #default="{ row }">
+          <el-button v-for="word in row.searchKeywords" :key="word" link type="primary"
+            @click="filterByKeyword(word)">{{ word }}</el-button>
+          <span v-if="!row.searchKeywords?.length" class="muted">—</span>
         </template>
       </el-table-column>
       <el-table-column prop="category" label="类目" width="120" show-overflow-tooltip />
@@ -242,7 +251,7 @@
             <div><span>重量</span><strong>{{ scrapeSnapshot.weight != null ? `${scrapeSnapshot.weight} ${scrapeSnapshot.weightUnit || ''}` : '—' }}</strong></div>
             <div><span>图片数</span><strong>{{ Array.isArray(scrapeSnapshot.imageUrls) ? scrapeSnapshot.imageUrls.length : 0 }}</strong></div>
             <div class="scrape-grid-wide"><span>类目路径</span><strong>{{ Array.isArray(scrapeSnapshot.categoryPath) ? scrapeSnapshot.categoryPath.join(' › ') : '—' }}</strong></div>
-            <div v-if="scrapeAttrs.keyword" class="scrape-grid-wide"><span>搜索关键词</span><strong>{{ scrapeAttrs.keyword }}</strong></div>
+            <div v-if="scrapeRow?.searchKeywords?.length" class="scrape-grid-wide"><span>搜索关键词</span><strong>{{ scrapeRow.searchKeywords.join(' · ') }}</strong></div>
           </div>
         </div>
         <div class="scrape-section">
@@ -454,6 +463,7 @@ import { useAuthStore } from '../stores/auth'
 const platforms = ['AMAZON', 'FYNDIQ', 'TK', 'TEMU', 'BOL', 'FRUUGO', 'CD', 'ALIBABA_1688']
 const route = useRoute()
 const router = useRouter()
+const routeKeyword = typeof route.query.keyword === 'string' ? route.query.keyword : ''
 const routePlatform = platforms.includes(String(route.query.platform || '')) ? String(route.query.platform) : ''
 const gradeOptions = [
   { value: 'PENDING', label: '待评级' },
@@ -492,8 +502,8 @@ const items = ref([])
 const total = ref(0)
 const page = ref(1)
 const size = ref(20)
-const filters = reactive({ platform: routePlatform, q: '', grade: '', onlyGrouped: null, visualGroup: '' })
-const appliedFilters = ref({ platform: routePlatform || undefined })
+const filters = reactive({ platform: routePlatform, q: '', keyword: routeKeyword, grade: '', onlyGrouped: null, visualGroup: '' })
+const appliedFilters = ref({ platform: routePlatform || undefined, keyword: routeKeyword || undefined })
 const searchError = ref(false)
 let searchRequest = 0
 let searchController
@@ -1223,6 +1233,7 @@ function reload() {
   const visualGroup = (filters.visualGroup || '').trim().toUpperCase()
   appliedFilters.value = {
     platform: filters.platform || undefined,
+    keyword: filters.keyword.trim() || undefined,
     q: filters.q.trim() || undefined,
     grade: filters.grade || undefined,
     visualGroup: visualGroup || undefined,
@@ -1242,6 +1253,11 @@ function onOnlyGroupedChange() {
   void reload()
 }
 
+function filterByKeyword(word) {
+  filters.keyword = word
+  void reload()
+}
+
 function filterByVisualGroup(code) {
   filters.onlyGrouped = null
   filters.visualGroup = code || ''
@@ -1249,7 +1265,7 @@ function filterByVisualGroup(code) {
 }
 
 function resetSearch() {
-  Object.assign(filters, { platform: '', q: '', grade: '', onlyGrouped: null, visualGroup: '' })
+  Object.assign(filters, { platform: '', q: '', keyword: '', grade: '', onlyGrouped: null, visualGroup: '' })
   return reload()
 }
 
@@ -1610,9 +1626,11 @@ onMounted(() => {
   }, 15000)
 })
 
-watch(() => route.query.platform, value => {
+watch([() => route.query.platform, () => route.query.keyword], ([value, term]) => {
   const platform = platforms.includes(String(value || '')) ? String(value) : ''
-  if (filters.platform === platform) return
+  const keyword = typeof term === 'string' ? term : ''
+  if (filters.platform === platform && filters.keyword === keyword) return
+  filters.keyword = keyword
   filters.platform = platform
   void reload()
 })
