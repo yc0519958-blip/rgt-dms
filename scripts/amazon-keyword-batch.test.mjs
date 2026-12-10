@@ -5,8 +5,9 @@ import vm from 'node:vm'
 
 const source = readFileSync(new URL('../browser-extension/background.js', import.meta.url), 'utf8')
   .replace("importScripts('selection-autorun.js')", '')
-  .replace(/\r?\nstartImageSearchPolling\(\)\r?\ninitializeAutorun\(\)/, '\n')
-  .replaceAll('startImageSearchPolling()\r\n  scheduleAmazonBatchUpdate()', 'scheduleAmazonBatchUpdate()')
+  // This harness exercises Amazon queue messages, not unrelated background pollers.
+  .replace(/^(?:startImageSearchPolling|startAmazonKeywordJobPolling|initializeAutorun)\(\)\s*$/gm, '')
+  .replace(/^  (?:startImageSearchPolling|startAmazonKeywordJobPolling)\(\)\s*$/gm, '')
 const storageKey = 'rgtAmazonSearchBatch'
 const alarmName = 'rgt-amazon-keyword-batch'
 const page = { url: 'http://localhost:5173/crawl', tab: { id: 1, windowId: 7 } }
@@ -163,10 +164,10 @@ test('serializes a 100-keyword batch, recovers after restart, and advances past 
 
   const batchId = internal.batch.batchId
   const currentBatch = () => harness.values[storageKey]
-  await harness.until(() => currentBatch().tasks.filter(task => task.status === 'LOADING').length === 10
-    && harness.tabs.get(currentBatch().tasks[9].tabId)?.url.startsWith('https:'), 'first ten search tabs')
+  await harness.until(() => currentBatch().tasks.filter(task => task.status === 'LOADING').length === 3
+    && harness.tabs.get(currentBatch().tasks[2].tabId)?.url.startsWith('https:'), 'first three search tabs')
 
-  const tasks = currentBatch().tasks.slice(1, 10)
+  const tasks = currentBatch().tasks.slice(1, 3)
   const unrelated = {
     url: 'https://www.amazon.com/s?k=home+product+2',
     tab: { id: 999 }
@@ -183,14 +184,14 @@ test('serializes a 100-keyword batch, recovers after restart, and advances past 
 
   harness.installWorker()
   assert.equal((await harness.message('STATUS')).batch.activeTaskId, tasks[0].taskId)
-  const closed = currentBatch().tasks[9]
+  const closed = currentBatch().tasks[2]
   harness.tabs.delete(closed.tabId)
   harness.events.onRemoved.emit(closed.tabId)
   await harness.tickAlarm()
   await harness.until(() => currentBatch().tasks[0].status === 'FAILED'
-    && currentBatch().tasks[9].status === 'FAILED', 'timeout reconciliation')
+    && currentBatch().tasks[2].status === 'FAILED', 'timeout reconciliation')
   assert.match(currentBatch().tasks[0].error, /未就绪/)
-  assert.match(currentBatch().tasks[9].error, /已关闭/)
+  assert.match(currentBatch().tasks[2].error, /已关闭/)
 
   let attempts = 0
   while (currentBatch().status === 'RUNNING' && attempts++ < 300) {
@@ -208,7 +209,7 @@ test('serializes a 100-keyword batch, recovers after restart, and advances past 
   assert.equal(currentBatch().tasks.reduce((sum, task) => sum + (Number(task.pagesDone) || 0), 0), 294)
   assert.equal(currentBatch().tasks.reduce((sum, task) => sum + (Number(task.ingestedCount) || 0), 0), 2646)
   assert.equal(currentBatch().batchId, batchId)
-  assert.equal(harness.maximumAmazonTabs, 10)
+  assert.equal(harness.maximumAmazonTabs, 3)
   await harness.until(() => !harness.alarms.has(alarmName) && harness.tabs.size === 1, 'tab cleanup')
 })
 

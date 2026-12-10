@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import vm from 'node:vm'
+import { createSelectionReplyFixture } from './fixtures/selection-reply-fixture.mjs'
 
 const extension = new URL('../browser-extension/', import.meta.url)
 const apiOrigin = 'http://localhost:8080'
@@ -720,3 +721,62 @@ test('v2 whole group is saved only after exact index, ID and missing-image valid
   assert.equal((await harness.status()).updated, 18)
   assert.equal((await harness.status()).status, 'completed')
 })
+
+for (const [firstCount, secondCount] of [[20,3], [120,37]]) {
+test(`end-to-end: ${firstCount + secondCount} candidates, keyword groups, rendered replies, restart and writeback bridge`, async () => {
+  const h = makeHarness()
+  h.enableV2()
+  const total = firstCount + secondCount
+  const allIds = ids(total)
+  const groups = [{ keyword: 'lamps', ids: allIds.slice(0,firstCount) }, { keyword: 'storage', ids: allIds.slice(firstCount) }]
+  const cursors = groups.flatMap((group, i) => Array.from({length: Math.ceil(group.ids.length / 18)}, (_, batch) => (i ? firstCount : 0) + batch * 18))
+  assert.equal((await h.start(allIds, { groups })).ok, true)
+  const f = createSelectionReplyFixture((message, callback) => {
+    assert.equal(message.type, 'RGT_SELECTION_APPLY')
+    h.selection('APPLY', message).then(callback)
+  })
+  for (const cursor of cursors) {
+    const run = await waiting(h, cursor)
+    const { task } = await h.selection('GET_TASK')
+    assert.equal((await h.selection('CLAIM_SEND', { batchId: task.batchId, createdAt: task.createdAt })).ok, true)
+    const items = task.expectedIds.map((id, i) => ({
+      index: i + 1, id: 'RG-' + String(id).padStart(7, '0'),
+      grade: id === 18 ? 'CONDITIONAL' : 'QUALIFIED',
+      note: id === 18 ? '缺少主图，需复核' : '商品主体清晰'
+    }))
+    const render = (entries, batchId = task.batchId) => f.page([
+      f.node('article', {'data-message-author-role':'user'}, task.prompt),
+      f.node('article', {'data-message-author-role':'assistant'}, '', [
+        f.node('pre', {}, '', [f.node('code', {}, JSON.stringify({batchId, items: entries}))])
+      ])
+    ])
+    const before = h.requests.apply.length
+    render(items.slice(0,-1))
+    assert.equal(f.ready(f.inspect(task).parsed, task), false)
+    render(items.map((x,i) => i === 0 ? {...x,index:99} : x))
+    assert.equal(f.ready(f.inspect(task).parsed, task), false)
+    render(items, 'CS-999999999999')
+    assert.equal(f.ready(f.inspect(task).parsed, task), false)
+    assert.equal(h.requests.apply.length, before)
+    render(items)
+    assert.equal(f.submitted(task), true)
+    if (cursor === 18) {
+      h.startWorker({ clearSession: true })
+      h.fireAlarm()
+      assert.equal((await h.selection('GET_TASK')).task.batchId, run.batchId)
+    }
+    const parsed = f.inspect(task).parsed
+    assert.equal(f.ready(parsed, task), true)
+    const result = await f.apply(task, parsed)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(h.requests.apply.length, before + 1)
+  }
+  const complete = await h.waitRun(r => r.status === 'completed', 'end-to-end completion')
+  assert.equal(complete.updated, total)
+  assert.equal(complete.cursor, total)
+  assert.deepEqual(complete.keywordGroups.map(g => g.processed), [firstCount,secondCount])
+  assert.deepEqual(h.requests.apply.flatMap(r => r.items.map(i => i.id)), allIds)
+  assert.equal(new Set(h.requests.png).size, cursors.length)
+  assert.equal(h.dispatches.length, cursors.length)
+})
+}
