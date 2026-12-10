@@ -3,18 +3,18 @@
     <header class="page-head">
       <h2 class="page-title">平台采集</h2>
       <div class="overview-grid" aria-label="采集概览">
-        <button type="button" class="overview-card" title="打开清洗队列" @click="activeTab = 'results'">
+        <button type="button" class="overview-card" title="打开清洗队列" @click="openRawResults() ">
           <span>待清洗 RAW</span><strong>{{ stats.rawPending || 0 }}</strong>
         </button>
-        <button type="button" class="overview-card" title="查看候选数据" @click="router.push({ path: '/candidate-data', query: { platform: 'AMAZON' } })">
+        <button type="button" class="overview-card" title="查看候选数据" @click="openCandidateResults() ">
           <span>Amazon 候选</span><strong>{{ amazonCandidateTotal }}</strong>
         </button>
-        <button type="button" class="overview-card" title="查看任务记录" @click="activeTab = 'jobs'">
+        <button type="button" class="overview-card" title="查看最近任务记录（含当前浏览器批次）" @click="activeTab = 'jobs'">
           <span>采集任务</span><strong>{{ jobsTableRows.length }}</strong>
         </button>
       </div>
       <div class="head-actions">
-        <el-button size="small" :loading="loading || resultsLoading" @click="refreshAll">刷新数据</el-button>
+        <el-button size="small" :loading="loading || resultsLoading || candidateLoading" @click="refreshAll">刷新数据</el-button>
         <el-button size="small" @click="goClean">标准化清洗</el-button>
       </div>
     </header>
@@ -166,7 +166,7 @@
         <el-table-column label="已有" width="90"><template #default="{ row }">{{ row.skippedCount ?? 0 }}</template></el-table-column>
         <el-table-column v-if="amazonBatch.waitSellerSprite !== false" label="精灵完整" width="100"><template #default="{ row }">{{ row.sellerSpriteCount ?? '—' }}</template></el-table-column>
         <el-table-column label="异常信息" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ row.error || '—' }}</template></el-table-column>
-        <el-table-column label="结果" width="90"><template #default="{ row }"><el-button link type="primary" @click="viewKeywordCandidates(row.keyword)">候选</el-button></template></el-table-column>
+        <el-table-column label="结果" width="90"><template #default="{ row }"><el-button link type="primary" @click="openCandidateResults(row.keyword)">候选</el-button></template></el-table-column>
         </el-table>
       </div>
     </section>
@@ -202,10 +202,39 @@
     />
 
     <el-tabs v-model="activeTab" class="collect-tabs" @tab-change="onTabChange">
-      <el-tab-pane label="RAW / 清洗队列" name="results">
+      <el-tab-pane label="采集结果" name="results">
+        <div class="result-switch">
+          <el-radio-group v-model="resultSource" size="small" @change="onResultSourceChange">
+            <el-radio-button value="candidate">Amazon 候选 {{ amazonCandidateTotal }}</el-radio-button>
+            <el-radio-button value="raw">RAW / 清洗队列 {{ stats.rawPending || 0 }}</el-radio-button>
+          </el-radio-group>
+          <span class="sync-caption" role="status">{{ syncCaption }}</span>
+        </div>
+        <template v-if="resultSource === 'candidate'">
+          <div class="toolbar result-filters">
+            <span class="result-hint">{{ candidateKeyword ? '按搜索词关联展示，包含历史同词商品，不代表本次新增数量。' : '直接读取已入库的 Amazon 候选，无需重复同步或清洗。' }}</span>
+            <el-input size="small" v-model="candidateKeywordInput" clearable placeholder="完整搜索关键词" style="width:220px" @keyup.enter="searchCandidateResults" @clear="searchCandidateResults" />
+            <el-button size="small" @click="searchCandidateResults">查询</el-button>
+            <el-button size="small" type="primary" @click="goCandidateWorkspace">候选数据 / 选品</el-button>
+          </div>
+          <el-table :data="candidateItems" v-loading="candidateLoading" stripe size="small" row-key="id" :empty-text="candidateError || '暂无候选商品'">
+            <el-table-column label="主图" width="64"><template #default="{ row }"><el-image v-if="row.mainImageUrl" :src="row.mainImageUrl" fit="cover" referrerpolicy="no-referrer" style="width:40px;height:40px;border-radius:4px" :preview-src-list="[row.mainImageUrl]" preview-teleported /><span v-else>—</span></template></el-table-column>
+            <el-table-column label="RG-ID" width="116"><template #default="{ row }">RG-{{ String(row.id).padStart(7, '0') }}</template></el-table-column>
+            <el-table-column prop="referenceAsin" label="ASIN" width="124" />
+            <el-table-column prop="site" label="站点" width="76" />
+            <el-table-column prop="title" label="标题" min-width="200" show-overflow-tooltip />
+            <el-table-column label="搜索词" min-width="160"><template #default="{ row }"><div class="keyword-links"><el-button v-for="word in row.searchKeywords || []" :key="word" link type="primary" size="small" @click="openCandidateResults(word)">{{ word }}</el-button><span v-if="!row.searchKeywords?.length">—</span></div></template></el-table-column>
+            <el-table-column label="选品评级" width="120"><template #default="{ row }">{{ candidateGradeLabel(row.selectionGrade) }}</template></el-table-column>
+            <el-table-column label="更新时间" min-width="155"><template #default="{ row }">{{ formatCreatedAt(row.updatedAt) }}</template></el-table-column>
+            <el-table-column label="操作" width="86"><template #default="{ row }"><a v-if="row.linkUrl && /^https?:\/\//i.test(row.linkUrl)" :href="row.linkUrl" target="_blank" rel="noopener noreferrer" class="link">原页</a></template></el-table-column>
+          </el-table>
+          <p v-if="candidateError && candidateItems.length" class="sync-error">{{ candidateError }}</p>
+          <div class="pager"><el-pagination background layout="total, prev, pager, next" :total="candidateTotal" :page-size="20" :current-page="candidatePage + 1" @current-change="onCandidatePageChange" /></div>
+        </template>
+        <template v-else>
         <div class="toolbar result-filters">
-          <span class="result-hint">RAW 清洗队列 · Amazon 采集结果请到候选数据查看。</span>
-          <el-select size="small" v-model="resultFilter.platform" clearable placeholder="平台" style="width:140px" @change="loadResults">
+          <span class="result-hint">仅待清洗 RAW 商品；Amazon 候选独立保存。</span>
+          <el-select size="small" v-model="resultFilter.platform" clearable placeholder="平台" style="width:140px" @change="searchRawResults">
             <el-option
               v-for="p in platformOptions"
               :key="p.code"
@@ -218,10 +247,10 @@
             clearable
             placeholder="任务 ID"
             style="width:120px"
-            @clear="loadResults"
-            @keyup.enter="loadResults"
+            @clear="searchRawResults"
+            @keyup.enter="searchRawResults"
           />
-          <el-button size="small" @click="loadResults">查询</el-button>
+          <el-button size="small" @click="searchRawResults">查询</el-button>
         </div>
 
         <el-table
@@ -229,7 +258,7 @@
           v-loading="resultsLoading"
           stripe size="small"
           row-key="id"
-          empty-text="暂无结果"
+           :empty-text="rawError || '暂无待清洗商品'"
         >
           <el-table-column label="主图" width="72">
             <template #default="{ row }">
@@ -290,6 +319,7 @@
           </el-table-column>
         </el-table>
 
+        <p v-if="rawError && rawItems.length" class="sync-error">{{ rawError }}</p>
         <div class="pager">
           <el-pagination
             background
@@ -300,17 +330,20 @@
             @current-change="onResultPageChange"
           />
         </div>
+        </template>
       </el-tab-pane>
 
-      <el-tab-pane label="采集任务" name="jobs">
-        <el-table :data="jobsTableRows" v-loading="loading" stripe size="small" empty-text="暂无任务" row-key="rowKey">
+      <el-tab-pane :label="`采集任务 (${jobsTableRows.length})`" name="jobs">
+        <div class="result-switch"><el-radio-group v-model="jobFilter" size="small"><el-radio-button value="all">全部</el-radio-button><el-radio-button value="active">进行中</el-radio-button><el-radio-button value="failed">失败 / 停止</el-radio-button></el-radio-group><span class="sync-caption">{{ syncCaption }} · 最近任务，含当前浏览器批次</span></div>
+        <el-table :data="filteredJobs" v-loading="loading" stripe size="small" empty-text="暂无任务" row-key="rowKey">
           <el-table-column label="ID" width="90">
             <template #default="{ row }">
-              <span v-if="row.rowKind === 'keyword-batch'">K-{{ row.id }}</span>
+              <span v-if="row.rowKind === 'local-batch'">本地</span>
+              <span v-else-if="row.rowKind === 'keyword-batch'">K-{{ row.id }}</span>
               <span v-else>{{ row.id }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="name" label="任务" min-width="180" show-overflow-tooltip />
+          <el-table-column label="任务 / 搜索词" min-width="220"><template #default="{ row }"><div>{{ row.name }}</div><div v-if="row.keywords?.length" class="keyword-links"><el-button v-for="word in row.keywords.slice(0, 3)" :key="word" link size="small" type="primary" @click="openCandidateResults(word)">{{ word }}</el-button><span v-if="row.keywords.length > 3" class="muted">+{{ row.keywords.length - 3 }} 词</span></div></template></el-table-column>
           <el-table-column label="平台" width="110">
             <template #default="{ row }">
               <el-tag v-if="row.platform === 'AMAZON'" type="warning" effect="plain" size="small">亚马逊</el-tag>
@@ -321,12 +354,11 @@
           <el-table-column label="状态" width="120">
             <template #default="{ row }">
               <el-tag :type="jobStatusType(row.status)" effect="plain" size="small">
-                <span v-if="row.rowKind === 'keyword-batch' && isJobStatusBusy(row.status)" class="job-status-busy">加载中</span>
-                <template v-else>{{ jobStatusLabel(row.status) }}</template>
+                {{ jobStatusLabel(row.status) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="总数" width="70">
+          <el-table-column label="总数¹" width="74">
             <template #default="{ row }">{{ row.totalItems ?? '—' }}</template>
           </el-table-column>
           <el-table-column label="成功" width="70">
@@ -335,25 +367,19 @@
           <el-table-column label="失败" width="70">
             <template #default="{ row }">{{ row.failedItems ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="创建时间" min-width="170">
+          <el-table-column label="新增商品" width="86"><template #default="{ row }">{{ row.ingestedCount ?? '—' }}</template></el-table-column>
+          <el-table-column label="异常" min-width="130" show-overflow-tooltip><template #default="{ row }">{{ row.errorMessage || '—' }}</template></el-table-column>
+          <el-table-column label="创建时间" min-width="155">
             <template #default="{ row }">{{ formatCreatedAt(row.createdAt) }}</template>
           </el-table-column>
           <el-table-column label="操作" width="150">
             <template #default="{ row }">
-              <template v-if="row.rowKind === 'keyword-batch'">
-                <span v-if="isJobStatusBusy(row.status)" class="job-action-loading">加载中</span>
-                <template v-else>
-                  <el-button link type="primary" @click="showJobLog(row)">日志</el-button>
-                  <el-button link type="success" @click="filterResultsByJob(row)">候选数据</el-button>
-                </template>
-              </template>
-              <template v-else>
-                <el-button link type="primary" @click="showJobLog(row)">日志</el-button>
-                <el-button link type="success" @click="filterResultsByJob(row)">{{ row.platform === 'AMAZON' ? '候选数据' : '结果' }}</el-button>
-              </template>
+              <el-button link type="primary" @click="showJobLog(row)">日志</el-button>
+              <el-button link type="success" @click="filterResultsByJob(row)">{{ row.platform === 'AMAZON' ? (row.keywords?.length ? '关联候选' : '候选库') : '结果' }}</el-button>
             </template>
           </el-table-column>
         </el-table>
+        <p class="sync-caption">¹ 关键词批次按词统计，普通采集任务按商品统计；未记录的统计显示 —。</p>
       </el-tab-pane>
     </el-tabs>
 
@@ -371,7 +397,7 @@
           {{ jobStatusLabel(currentJob.status) }}
         </el-tag>
         <span class="summary-counts">
-          成功 {{ currentJob.successItems ?? 0 }} / 失败 {{ currentJob.failedItems ?? 0 }} / 总数 {{ currentJob.totalItems ?? 0 }}
+          成功 {{ currentJob.successItems ?? '—' }} / 失败 {{ currentJob.failedItems ?? '—' }} / 总数 {{ currentJob.totalItems ?? '—' }}
         </span>
         <el-button link type="primary" size="small" @click="copyLog">复制</el-button>
       </div>
@@ -379,7 +405,7 @@
       <el-table :data="jobItems" size="small" style="margin-top:12px">
         <el-table-column label="目标">
           <template #default="{ row }">
-            <el-button v-if="row.keyword" link type="primary" @click="viewKeywordCandidates(row.keyword)">{{ row.keyword }}</el-button>
+            <el-button v-if="row.keyword" link type="primary" @click="openCandidateResults(row.keyword)">{{ row.keyword }}</el-button>
             <span v-else>{{ row.target }}</span>
           </template>
         </el-table-column>
@@ -393,7 +419,7 @@
         <el-table-column prop="message" label="消息" />
       </el-table>
       <template #footer>
-        <el-button v-if="currentJob?.id" type="success" plain @click="filterResultsByJob(currentJob)">{{ currentJob.platform === 'AMAZON' ? '查看候选数据' : '看结果' }}</el-button>
+        <el-button v-if="currentJob?.id && (currentJob.keywords?.length || 0) <= 1" type="success" plain @click="filterResultsByJob(currentJob)">{{ currentJob.platform === 'AMAZON' ? '查看候选数据' : '看结果' }}</el-button>
         <el-button v-if="currentJob?.platform !== 'AMAZON'" type="primary" @click="goClean">清洗</el-button>
         <el-button @click="jobLogVisible = false">关闭</el-button>
       </template>
@@ -611,6 +637,7 @@
 </template>
 
 <script setup>
+import { mergeCollectionJobs } from '../utils/collection-sync.mjs'
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import http from '../api/http'
@@ -725,6 +752,26 @@ const POLL_INTERVAL_MS = 1500
 
 const router = useRouter()
 const activeTab = ref('results')
+const resultSource = ref('candidate')
+const candidateItems = ref([])
+const candidateTotal = ref(0)
+const candidatePage = ref(0)
+const candidateKeyword = ref('')
+const candidateKeywordInput = ref('')
+const candidateLoading = ref(false)
+const candidateError = ref('')
+const rawError = ref('')
+const jobFilter = ref('all')
+const observedBatch = ref(null)
+const lastSyncAt = ref(null)
+const syncError = ref(false)
+const syncCaption = computed(() => syncError.value ? '部分同步失败，请刷新重试（保留上次数据）' : lastSyncAt.value ? '已同步 ' + new Date(lastSyncAt.value).toLocaleTimeString('zh-CN') : '等待数据同步')
+let syncTimer = null
+let refreshPromise = null
+let candidateRequest = 0
+let rawRequest = 0
+let rawQueryKey = null
+let candidateQueryKey = null
 const loading = ref(false)
 const resultsLoading = ref(false)
 const collecting = ref(false)
@@ -766,6 +813,7 @@ const amazonBatchStarting = ref(false)
 const amazonBatch = ref(null)
 const batchDetailsExpanded = ref(true)
 watch(() => amazonBatch.value?.batchId, () => { batchDetailsExpanded.value = true })
+watch(amazonBatch, value => { if (value) observedBatch.value = value })
 const amazonBatchStatusError = ref('')
 const amazonAutoJob = ref(null)
 const amazonAutoJobSubmitting = ref(false)
@@ -831,8 +879,6 @@ const amazonBatchProgressText = computed(() => {
     : amazonBatchIsTerminal.value ? '采集结果已同步到候选数据（重复 ASIN 保留搜索词）。' : '搜索页正在加载。'
 })
 
-const KEYWORD_BUSY_STATUSES = new Set(['PENDING', 'CLAIMED', 'RUNNING'])
-
 function mapKeywordJobRow(job) {
   if (!job?.id) return null
   const n = job.keywordCount ?? (Array.isArray(job.keywords) ? job.keywords.length : 0)
@@ -851,6 +897,7 @@ function mapKeywordJobRow(job) {
     errorMessage: job.errorMessage || '',
     keywords: job.keywords || [],
     site,
+    batchId: job.batchId,
     startPage: job.startPage,
     endPage: job.endPage,
     logText: job.errorMessage
@@ -858,23 +905,14 @@ function mapKeywordJobRow(job) {
   }
 }
 
-const jobsTableRows = computed(() => {
-  const keywordRows = (keywordJobs.value || []).map(mapKeywordJobRow).filter(Boolean)
-  const crawlRows = (jobs.value || []).map((job) => ({
-    ...job,
-    rowKey: `crawl-${job.id}`,
-    rowKind: 'crawl'
-  }))
-  return [...keywordRows, ...crawlRows].sort((a, b) => {
-    const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0
-    const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0
-    return tb - ta
-  })
-})
-
-function isJobStatusBusy(status) {
-  return KEYWORD_BUSY_STATUSES.has(status)
-}
+const jobsTableRows = computed(() => mergeCollectionJobs(
+  (keywordJobs.value || []).map(mapKeywordJobRow).filter(Boolean), jobs.value || [], observedBatch.value
+))
+const filteredJobs = computed(() => jobsTableRows.value.filter(row =>
+  jobFilter.value === 'all' ||
+  (jobFilter.value === 'active' && ['PENDING', 'CLAIMED', 'RUNNING', 'PAUSED'].includes(row.status)) ||
+  (jobFilter.value === 'failed' && (['FAILED', 'CANCELLED'].includes(row.status) || row.failedItems > 0))
+))
 
 function upsertKeywordJobLocal(job) {
   if (!job?.id) return
@@ -1056,8 +1094,7 @@ function startIngestWait(mode) {
     total: amazonCandidateTotal.value,
     updatedAt: amazonCandidateLatest.value?.updatedAt || ''
   }
-  activeTab.value = 'results'
-  resultFilter.platform = ''
+  openCandidateResults('')
   ingestWaitTimer = setInterval(async () => {
     try {
       await Promise.all([loadAmazonCandidates(), loadStats()])
@@ -1070,6 +1107,7 @@ function startIngestWait(mode) {
     if (changed || timeout) {
       stopIngestWait()
       if (changed) {
+        void refreshAll()
         ElMessage({
           type: 'success',
           duration: 8000,
@@ -1274,7 +1312,8 @@ async function controlAmazonKeywordBatch(action) {
       startAmazonBatchPolling()
     } else {
       stopAmazonBatchPolling()
-      void Promise.allSettled([loadAmazonCandidates(), loadStats(), pollAmazonAutoJob()])
+      void refreshAll()
+      void pollAmazonAutoJob()
     }
     ElMessage.success(action === 'PAUSE' ? '已暂停批量采集' : action === 'RESUME' ? '已继续批量采集' : '已停止批量采集')
   } catch (error) {
@@ -1305,7 +1344,7 @@ async function submitAmazonKeywordAutoJob() {
     amazonBatchDialogVisible.value = false
     activeTab.value = 'jobs'
     startAmazonAutoJobPolling()
-    await loadJobsTable()
+    await refreshAll()
     ElMessage.success(`已提交自动任务 #${job.id}，扩展将自动认领采集`)
   } catch (error) {
     // HTTP 层已提示
@@ -1339,7 +1378,7 @@ async function pollAmazonAutoJob() {
       upsertKeywordJobLocal(job)
       if (['COMPLETED', 'FAILED'].includes(job?.status)) {
         stopAmazonAutoJobPolling()
-        void Promise.allSettled([loadAmazonCandidates(), loadStats(), loadKeywordJobs()])
+        void refreshAll()
       }
       return
     }
@@ -1373,13 +1412,14 @@ async function pollAmazonBatch() {
     const keepBatch = batch?.status === 'RUNNING'
       || batch?.status === 'PAUSED'
       || batch?.batchId !== dismissed
+    if (batch) observedBatch.value = batch
     amazonBatch.value = keepBatch ? batch : null
     amazonBatchStatusError.value = ''
     const ingested = current => current?.tasks?.reduce((count, task) => count + (task.ingestedCount || 0), 0) || 0
     if (ingested(batch) > ingested(oldBatch)
       || (oldBatch?.status === 'RUNNING' && batch?.status !== 'RUNNING')
       || (oldBatch?.status === 'PAUSED' && batch?.status === 'RUNNING')) {
-      void Promise.allSettled([loadAmazonCandidates(), loadStats()])
+      void refreshAll()
     }
     if (batch?.status === 'RUNNING' || batch?.status === 'PAUSED') startAmazonBatchPolling()
     else stopAmazonBatchPolling()
@@ -1611,7 +1651,8 @@ async function runCollect() {
 }
 
 function jobStatusLabel(status) {
-  if (status === 'PENDING') return '待执行'
+  if (['PENDING', 'QUEUED'].includes(status)) return '待执行'
+  if (['LOADING', 'READY'].includes(status)) return '准备中'
   if (status === 'CLAIMED') return '认领中'
   if (status === 'RUNNING') return '执行中'
   if (status === 'PAUSED') return '已暂停'
@@ -1766,94 +1807,139 @@ function clearDetailPoll() {
 }
 
 async function loadStats() {
-  try {
-    stats.value = await http.get('/clean/stats')
-  } catch (_) {
-    stats.value = { rawPending: 0, cleaned: 0 }
-  }
+  stats.value = await http.get('/clean/stats', { silent: true })
 }
-
 async function loadAmazonCandidates() {
-  const data = await http.get('/candidate-data', {
-    params: { platform: 'AMAZON', page: 0, size: 1 },
-    silent: true
-  })
+  const data = await http.get('/candidate-data', { params: { platform: 'AMAZON', page: 0, size: 1 }, silent: true })
   amazonCandidateTotal.value = data.total || 0
   amazonCandidateLatest.value = data.items?.[0] || null
   return data
 }
-
 async function loadKeywordJobs() {
-  const data = await http.get('/extension/amazon-keyword-batches', {
-    params: { page: 0, size: 50 },
-    silent: true
-  })
+  const data = await http.get('/extension/amazon-keyword-batches', { params: { page: 0, size: 50 }, silent: true })
   keywordJobs.value = data?.items || []
-  return keywordJobs.value
 }
-
 async function loadJobs() {
-  const data = await http.get('/crawl/jobs', { params: { page: 0, size: 50 } })
+  const data = await http.get('/crawl/jobs', { params: { page: 0, size: 50 }, silent: true })
   jobs.value = data.items || []
-  return jobs.value
 }
-
 async function loadJobsTable() {
   loading.value = true
   try {
-    await Promise.all([loadJobs(), loadKeywordJobs()])
-    return jobsTableRows.value
-  } finally {
-    loading.value = false
-  }
+    const results = await Promise.allSettled([loadJobs(), loadKeywordJobs()])
+    if (results.some(result => result.status === 'rejected')) throw new Error('部分任务同步失败')
+  } finally { loading.value = false }
 }
-
 async function loadResults() {
+  const request = ++rawRequest
   resultsLoading.value = true
   try {
-    const params = {
-      status: 'RAW',
-      page: resultFilter.page,
-      size: resultFilter.size
-    }
+    const params = { status: 'RAW', page: resultFilter.page, size: resultFilter.size }
     if (resultFilter.platform) params.platform = resultFilter.platform
     const jobId = String(resultFilter.jobId || '').trim()
     if (jobId && /^\d+$/.test(jobId)) params.jobId = Number(jobId)
-    const data = await http.get('/clean/raw', { params })
+    const key = JSON.stringify(params)
+    if (key !== rawQueryKey) { rawItems.value = []; rawError.value = ''; rawQueryKey = key }
+    const data = await http.get('/clean/raw', { params, silent: true })
+    if (request !== rawRequest) return
     rawItems.value = data.items || []
     resultTotal.value = data.total || 0
-  } finally {
-    resultsLoading.value = false
-  }
+    rawError.value = ''
+  } catch (error) {
+    if (request === rawRequest) rawError.value = 'RAW 数据同步失败，请刷新重试'
+    throw error
+  } finally { if (request === rawRequest) resultsLoading.value = false }
 }
-
-async function refreshAll() {
-  await Promise.all([loadJobsTable(), loadStats(), loadResults(), loadAmazonCandidates()])
+async function loadCandidateResults() {
+  const request = ++candidateRequest
+  candidateLoading.value = true
+  try {
+    const params = { platform: 'AMAZON', keyword: candidateKeyword.value || undefined, page: candidatePage.value, size: 20 }
+    const key = JSON.stringify(params)
+    if (key !== candidateQueryKey) { candidateItems.value = []; candidateError.value = ''; candidateQueryKey = key }
+    const data = await http.get('/candidate-data', { params, silent: true })
+    if (request !== candidateRequest) return
+    candidateItems.value = data.items || []
+    candidateTotal.value = data.total || 0
+    candidateError.value = ''
+  } catch (error) {
+    if (request === candidateRequest) candidateError.value = '候选数据同步失败，请刷新重试'
+    throw error
+  } finally { if (request === candidateRequest) candidateLoading.value = false }
 }
-
+function candidateGradeLabel(grade) {
+  return ({ QUALIFIED: '审核通过', CONDITIONAL: '待人工复核', DISQUALIFIED: '审核未通过' })[grade] || '待评级'
+}
+function searchCandidateResults() {
+  const keyword = candidateKeywordInput.value.trim()
+  if (keyword !== candidateKeyword.value) candidateTotal.value = 0
+  candidateKeyword.value = keyword
+  candidatePage.value = 0
+  void loadCandidateResults().catch(() => {})
+}
+function onCandidatePageChange(page) {
+  candidatePage.value = Math.max(0, page - 1)
+  void loadCandidateResults().catch(() => {})
+}
+function openCandidateResults(keyword = '') {
+  activeTab.value = 'results'
+  resultSource.value = 'candidate'
+  candidateKeywordInput.value = String(keyword || '')
+  searchCandidateResults()
+  jobLogVisible.value = false
+}
+function openRawResults() {
+  activeTab.value = 'results'
+  resultSource.value = 'raw'
+  resultFilter.platform = ''
+  resultFilter.jobId = ''
+  searchRawResults()
+}
+function searchRawResults() {
+  resultFilter.page = 0
+  resultTotal.value = 0
+  void loadResults().catch(() => {})
+}
+function goCandidateWorkspace() {
+  router.push({ path: '/candidate-data', query: { platform: 'AMAZON', ...(candidateKeyword.value ? { keyword: candidateKeyword.value } : {}) } })
+}
+function onResultSourceChange() {
+  void (resultSource.value === 'candidate' ? loadCandidateResults() : loadResults()).catch(() => {})
+}
+function refreshAll() {
+  if (refreshPromise) return refreshPromise
+  refreshPromise = Promise.allSettled([loadJobsTable(), loadStats(), loadAmazonCandidates(),
+    resultSource.value === 'candidate' ? loadCandidateResults() : loadResults()]).then(results => {
+    syncError.value = results.some(result => result.status === 'rejected')
+    if (!syncError.value) lastSyncAt.value = Date.now()
+  }).finally(() => { refreshPromise = null })
+  return refreshPromise
+}
 function onTabChange(name) {
-  if (name === 'results') loadResults()
-  if (name === 'jobs') loadJobsTable()
+  if (name === 'results') onResultSourceChange()
+  if (name === 'jobs') void refreshAll()
 }
 
 function onResultPageChange(page) {
   resultFilter.page = Math.max(0, page - 1)
-  loadResults()
+  void loadResults().catch(() => {})
 }
 
 function filterResultsByJob(job) {
   if (!job?.id) return
   if (job.platform === 'AMAZON' || job.rowKind === 'keyword-batch') {
-    jobLogVisible.value = false
-    router.push({ path: '/candidate-data', query: { platform: 'AMAZON' } })
+    const words = job.keywords || []
+    if (words.length > 1) { void showJobLog(job); return }
+    openCandidateResults(words[0] || '')
     return
   }
   resultFilter.jobId = String(job.id)
   resultFilter.platform = job.platform && job.platform !== 'ALIBABA_1688' ? job.platform : ''
   resultFilter.page = 0
   activeTab.value = 'results'
+  resultSource.value = 'raw'
   jobLogVisible.value = false
-  loadResults()
+  void loadResults().catch(() => {})
 }
 
 async function refreshJobLog(jobId) {
@@ -1875,24 +1961,20 @@ function viewKeywordCandidates(keyword) {
 }
 
 async function showJobLog(row) {
-  if (row?.rowKind === 'keyword-batch') {
+  if (['keyword-batch', 'local-batch'].includes(row?.rowKind)) {
     clearDetailPoll()
     jobLogVisible.value = true
     currentJob.value = {
+      ...row,
       id: row.id,
       platform: 'AMAZON',
       status: row.status === 'COMPLETED' ? 'SUCCESS' : row.status,
       totalItems: row.totalItems ?? 0,
-      successItems: row.successItems ?? 0,
-      failedItems: row.failedItems ?? 0,
-      logText: row.logText || row.errorMessage || `关键词自动任务 #${row.id}`
+      successItems: row.successItems,
+      failedItems: row.failedItems,
+      logText: row.errorMessage || row.logText || `关键词采集任务 #${row.id}`
     }
-    jobItems.value = (row.keywords || []).map((keyword) => ({
-      keyword,
-      target: keyword,
-      status: row.status === 'COMPLETED' ? 'SUCCESS' : (row.status === 'FAILED' ? 'FAILED' : 'PENDING'),
-      message: row.errorMessage || ''
-    }))
+    jobItems.value = row.taskDetails ? row.taskDetails.map(task => ({ keyword: task.keyword, status: task.status, message: task.error || `已采 ${task.pagesDone ?? 0} 页 · 新增 ${task.ingestedCount ?? 0} 件` })) : (row.keywords || []).map(keyword => ({ keyword, target: keyword, status: null, message: '未保存逐词执行明细' }))
     return
   }
   jobLogVisible.value = true
@@ -1938,6 +2020,12 @@ function goClean() {
   router.push('/clean')
 }
 
+watch(jobsTableRows, rows => {
+  if (!jobLogVisible.value || !['keyword-batch', 'local-batch'].includes(currentJob.value?.rowKind)) return
+  const updated = rows.find(row => row.rowKey === currentJob.value.rowKey || (row.batchId && row.batchId === currentJob.value.batchId))
+  if (updated) void showJobLog(updated)
+})
+
 watch(jobLogVisible, (open) => {
   if (!open) clearDetailPoll()
 })
@@ -1946,9 +2034,11 @@ onMounted(() => {
   void refreshAll().catch(() => {})
   void pollAmazonBatch()
   void pollAmazonAutoJob()
+  syncTimer = setInterval(() => { if (!document.hidden) void refreshAll() }, 10000)
 })
 
 onBeforeUnmount(() => {
+  clearInterval(syncTimer)
   clearDetailPoll()
   stopIngestWait()
   stopAmazonBatchPolling()
@@ -2332,4 +2422,10 @@ button.overview-card:hover, button.overview-card:focus-visible { border-color: v
   .batch-caption { flex-basis:100%; }
   .batch-caption :deep(.el-tag) { max-width:100%; }
 }
+ .result-switch { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:7px; }
+.sync-caption { color:#64748b; font-size:12px; margin:4px 0; }
+.sync-error { color:#b42338; font-size:12px; margin:4px 0; }
+.keyword-links { display:flex; flex-wrap:wrap; align-items:center; gap:2px 8px; max-height:52px; overflow:auto; }
+.keyword-links :deep(.el-button + .el-button) { margin-left:0; }
+.keyword-links :deep(.el-button) { max-width:100%; white-space:normal; height:auto; padding:0; }
 </style>
