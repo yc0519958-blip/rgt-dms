@@ -50,6 +50,15 @@ public class CandidateDataController {
         return ApiResponse.ok(candidateItemService.selectionIds(platform, q, grade, keyword));
     }
 
+    public record SelectionPlanRequest(List<Long> ids, List<String> keywords) {}
+
+    @PostMapping("/selection/keyword-groups")
+    public ApiResponse<List<CandidateItemService.SelectionKeywordGroup>> selectionKeywordGroups(
+            @RequestBody SelectionPlanRequest request) {
+        return ApiResponse.ok(candidateItemService.selectionKeywordGroups(
+                request.ids(), request.keywords() == null ? List.of() : request.keywords()));
+    }
+
     @PostMapping("/visual-groups/analyze")
     public ApiResponse<Map<String, Object>> analyzeVisualGroups(
             @RequestParam(required = false, defaultValue = "AMAZON") Platform platform,

@@ -83,6 +83,29 @@ public class CandidateItemService {
                 grade == SelectionGrade.PENDING, true, null, normalizedKeyword(keyword), false);
     }
 
+    public record SelectionKeywordGroup(String keyword, List<Long> ids) {}
+
+    @Transactional(readOnly = true)
+    public List<SelectionKeywordGroup> selectionKeywordGroups(List<Long> ids, List<String> keywords) {
+        Map<Long, CandidateItem> items = new HashMap<>();
+        List<Long> unique = new ArrayList<>(new LinkedHashSet<>(ids));
+        for (int i = 0; i < unique.size(); i += 500) {
+            candidateItemRepository.findAllById(unique.subList(i, Math.min(i + 500, unique.size())))
+                    .forEach(item -> items.put(item.getId(), item));
+        }
+        Map<String, List<Long>> groups = new LinkedHashMap<>();
+        for (Long id : unique) {
+            CandidateItem item = items.get(id);
+            if (item == null) throw new IllegalArgumentException("候选已不存在: " + id);
+            String keyword = keywords.stream().filter(term -> item.getSearchKeywords().stream()
+                    .anyMatch(term::equalsIgnoreCase)).findFirst().orElseGet(() ->
+                    item.getSearchKeywords().stream().sorted(String.CASE_INSENSITIVE_ORDER)
+                            .findFirst().orElse("未记录关键词"));
+            groups.computeIfAbsent(keyword.toLowerCase(Locale.ROOT), key -> new ArrayList<>()).add(id);
+        }
+        return groups.entrySet().stream().map(e -> new SelectionKeywordGroup(e.getKey(), e.getValue())).toList();
+    }
+
     List<CandidateItem> withImages(Platform platform, String q, int limit) {
         return find(platform, q, null, true, null, false, null, PageRequest.of(0, limit)).getContent();
     }

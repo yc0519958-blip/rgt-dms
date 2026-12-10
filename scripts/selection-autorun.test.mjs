@@ -651,3 +651,31 @@ test('progress snapshots validate the sender, group, phase, and conversation URL
   assert.equal(second.parsedCount, 18)
   assert(second.revision > first.revision)
 })
+
+test('multiple keywords never share a matrix and progress counts short tails', async () => {
+  const harness = makeHarness()
+  const groups = [{ keyword: 'lamps', ids: ids(20) }, { keyword: 'storage', ids: [21, 22, 23] }]
+  assert.equal((await harness.start(ids(23), { groups })).ok, true)
+  let run = await waiting(harness, 0)
+  assert.equal(run.matrixCount, 3)
+  assert.equal(run.keyword, 'lamps')
+  assert.equal((await harness.apply(run.batchId)).ok, true)
+  run = await waiting(harness, 18)
+  assert.equal(run.matrixNumber, 2)
+  assert.equal((await harness.apply(run.batchId)).ok, true)
+  run = await waiting(harness, 20)
+  assert.equal(run.keyword, 'storage')
+  assert.equal(run.matrixNumber, 3)
+  assert.deepEqual(harness.requests.matrix.map(x => x.candidateIds), [ids(18), [19, 20], [21, 22, 23]])
+  assert.equal((await harness.apply(run.batchId)).ok, true)
+  run = await harness.waitRun(r => r.status === 'completed', 'grouped completion')
+  assert.equal(run.updated, 23)
+  assert.deepEqual(run.keywordGroups.map(g => g.processed), [20, 3])
+})
+
+test('rejects a keyword plan with duplicate candidate IDs', async () => {
+  const harness = makeHarness()
+  const result = await harness.start([1, 2], { groups: [{ keyword: 'a', ids: [1] }, { keyword: 'b', ids: [1, 2] }] })
+  assert.equal(result.ok, false)
+  assert.equal(harness.requests.matrix.length, 0)
+})

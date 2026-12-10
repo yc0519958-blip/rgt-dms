@@ -28,11 +28,36 @@ async function readAutorun() {
   return storage[AUTORUN_KEY] || null
 }
 
+function autorunKeywordPlan(run) {
+  const size = run.rows * run.cols
+  let offset = 0
+  let matrixCount = 0
+  let matrixNumber = 0
+  let keyword = ''
+  let nextSize = size
+  const keywordGroups = (run.groups || []).map(group => {
+    const total = group.ids.length
+    const processed = Math.max(0, Math.min(total, run.cursor - offset))
+    const matrices = Math.ceil(total / size)
+    if (run.cursor >= offset && run.cursor < offset + total) {
+      keyword = group.keyword
+      nextSize = Math.min(size, total - processed)
+      matrixNumber = matrixCount + Math.floor(processed / size) + 1
+    }
+    offset += total
+    matrixCount += matrices
+    return { keyword: group.keyword, total, processed, matrices }
+  })
+  return { keywordGroups, keyword, nextSize, matrixCount: matrixCount || Math.ceil(run.ids.length / size),
+    matrixNumber: matrixNumber || Math.min(matrixCount || Math.ceil(run.ids.length / size), Math.floor(run.cursor / size) + 1) }
+}
+
 function autorunSnapshot(run) {
   if (!run) return null
   const batch = run.batch
   const progress = batch?.progress
   return {
+    ...autorunKeywordPlan(run),
     runId: run.runId,
     revision: run.revision,
     status: run.status,
@@ -216,11 +241,29 @@ async function controlAutorun(message) {
     if (!Number.isInteger(rows) || rows < 1 || rows > 10 || !Number.isInteger(cols) || cols < 1 || cols > 10) {
       throw new Error('矩阵布局无效')
     }
+    let groups
+    if (message.groups !== undefined) {
+      if (!Array.isArray(message.groups)) throw new Error('关键词分组无效')
+      const seen = new Set()
+      const allowed = new Set(ids)
+      groups = message.groups.map(group => {
+        if (typeof group.keyword !== 'string' || !group.keyword.trim() || !Array.isArray(group.ids) || !group.ids.length) {
+          throw new Error('关键词分组无效')
+        }
+        for (const id of group.ids) {
+          if (!allowed.has(id) || seen.has(id)) throw new Error('关键词分组存在重复或未知商品')
+          seen.add(id)
+        }
+        return { keyword: group.keyword, ids: group.ids }
+      })
+      if (seen.size !== ids.length) throw new Error('关键词分组缺少商品')
+    }
     const next = {
       runId: crypto.randomUUID(),
       revision: run?.revision || 0,
       status: 'preparing',
-      ids,
+      ids: groups ? groups.flatMap(group => group.ids) : ids,
+      groups,
       rows,
       cols,
       cursor: 0,
@@ -425,7 +468,7 @@ function sameAutorunPosition(current, previous) {
 }
 
 async function generateAutorunMatrix(run) {
-  const ids = run.ids.slice(run.cursor, run.cursor + run.rows * run.cols)
+  const ids = run.ids.slice(run.cursor, run.cursor + autorunKeywordPlan(run).nextSize)
   const result = await autorunRequest(run, '/api/candidate-data/selection/matrix', {
     method: 'POST', body: { candidateIds: ids, rows: run.rows, cols: run.cols }, timeout: 65000
   })
@@ -490,7 +533,7 @@ async function loadAutorunTask(run, matrix) {
     runId: run.runId,
     batchId: batch.batchId,
     createdAt: batch.createdAt,
-    prompt: matrix.prompt,
+    prompt: (autorunKeywordPlan(run).keyword ? `当前搜索关键词：${autorunKeywordPlan(run).keyword}。\n` : '') + matrix.prompt,
     images,
     expectedIds: batch.expectedIds,
     expectedCount: batch.expectedIds.length,

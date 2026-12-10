@@ -52,6 +52,7 @@
           :value="opt.value"
         />
       </el-select>
+      <el-input v-model="autoKeywords" :disabled="autoRunActive || autoRunBusy" placeholder="选品关键词（逗号或换行分隔）" type="textarea" :rows="2" style="width: 260px" />
       <el-button v-if="autoRunActive" type="primary" @click="autoRunVisible = true">查看自动选品</el-button>
       <el-button v-else-if="upgradeQueue" type="primary" @click="upgradeVisible = true">接续未完成任务</el-button>
       <el-button v-else type="primary" :disabled="loading || searchError" :loading="autoRunBusy" @click="startAutoRun()">开始自动选品</el-button>
@@ -347,7 +348,14 @@
           <span v-if="autoRun.skipped">已跳过 {{ autoRun.skipped }} 条</span>
         </div>
         <el-progress :percentage="autoRunPercent" :status="autoRun.status === 'completed' ? 'success' : undefined" />
+        <div v-if="autoRun.keywordGroups?.length" class="autorun-current">
+          <strong>关键词分组 · {{ autoRun.keywordGroups.length }} 组</strong>
+          <div v-for="group in autoRun.keywordGroups" :key="group.keyword">
+            {{ group.keyword }} · {{ group.processed }}/{{ group.total }} 件 · {{ group.matrices }} 张
+          </div>
+        </div>
         <p v-if="autoRunActive" class="matrix-status">
+          <span v-if="autoRun.keyword">当前关键词：{{ autoRun.keyword }} · </span>
           第 {{ autoRunGroup }} / {{ autoRunGroups }} 组<span v-if="autoRun.batchId"> · {{ autoRun.batchId }}</span>
           <template v-if="autoRun.status === 'paused' && autoRun.inFlight">。本组仍可完成回写，下一组等待继续。</template>
           <template v-else-if="autoRun.status !== 'paused'">。可关闭此窗口，浏览器扩展会继续处理。</template>
@@ -514,6 +522,7 @@ const scrapeDataVisible = ref(false)
 const scrapeRow = ref(null)
 
 const auth = useAuthStore()
+const autoKeywords = ref('')
 const autoRun = ref(null)
 const autoRunVisible = ref(false)
 const autoRunBusy = ref(false)
@@ -543,13 +552,13 @@ const autoRunLabel = computed(() => ({
   preparing: '正在准备矩阵',
   waiting: '等待 ChatGPT 评审及回写',
   paused: '自动选品已暂停',
-  completed: '自动选品已完成',
-  stopped: '自动选品已结束'
+  completed: autoRun.value?.updated ? '自动选品已完成' : '处理结束：没有成功回写',
+  stopped: '自动选品已手动终止'
 })[autoRun.value?.status] || '自动选品')
 const autoRunPhaseLabel = computed(() => phaseLabel(autoRun.value?.phase))
 const autoRunGroupSize = computed(() => (autoRun.value?.rows || 3) * (autoRun.value?.cols || 6))
-const autoRunGroups = computed(() => Math.ceil((autoRun.value?.total || 0) / autoRunGroupSize.value))
-const autoRunGroup = computed(() => Math.min(autoRunGroups.value, Math.floor((autoRun.value?.cursor || 0) / autoRunGroupSize.value) + 1))
+const autoRunGroups = computed(() => autoRun.value?.matrixCount ?? Math.ceil((autoRun.value?.total || 0) / autoRunGroupSize.value))
+const autoRunGroup = computed(() => autoRun.value?.matrixNumber ?? Math.min(autoRunGroups.value, Math.floor((autoRun.value?.cursor || 0) / autoRunGroupSize.value) + 1))
 const autoRunPercent = computed(() => autoRun.value?.total
   ? Math.floor(100 * autoRun.value.cursor / autoRun.value.total)
   : 0)
@@ -853,14 +862,29 @@ async function startAutoRun(upgrade = null) {
       ElMessage.error('请输入完整的 ChatGPT 对话链接')
       return
     }
-    const ids = upgrade?.ids || await getSelectionIds()
+    const keywords = [...new Set(autoKeywords.value.split(/[\n,，;；]+/).map(x => x.trim()).filter(Boolean))]
+    if (!keywords.length && appliedFilters.value.keyword) keywords.push(appliedFilters.value.keyword)
+    let ids = upgrade?.ids
+    if (!ids) {
+      if (keywords.length && !selectedRows.value.length) {
+        ids = []
+        for (const keyword of keywords) {
+          const found = await http.get('/candidate-data/selection/ids', {
+            params: { ...appliedFilters.value, keyword, grade: appliedFilters.value.grade || 'PENDING' }, silent: true
+          })
+          ids.push(...found)
+        }
+        ids = [...new Set(ids)]
+      } else ids = await getSelectionIds()
+    }
     if (disposed) return
     if (!ids?.length) {
       ElMessage.info('当前范围没有可用于自动选品的候选')
       return
     }
+    const groups = upgrade ? undefined : await http.post('/candidate-data/selection/keyword-groups', { ids, keywords }, { silent: true })
     const started = await controlAutoRun('START', {
-      ids, rows, cols, token: auth.token, batchId: upgrade?.batchId, conversationUrl
+      ids, groups, rows, cols, token: auth.token, batchId: upgrade?.batchId, conversationUrl
     }, true)
     if (started && upgrade) removeUpgradeQueue()
     if (!disposed && autoRunActive.value) autoRunVisible.value = true
