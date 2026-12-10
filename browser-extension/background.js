@@ -23,11 +23,42 @@ const SESSION_WARM_URL = 'https://www.1688.com/'
 const AMAZON_BATCH_STORAGE_KEY = 'rgtAmazonSearchBatch'
 const AMAZON_BATCH_ALARM = 'rgt-amazon-keyword-batch'
 const AMAZON_BATCH_MAX_KEYWORDS = 100
-const AMAZON_BATCH_MAX_TABS = 10
+/** Default concurrency — keep low to reduce Amazon bot checks. */
+const AMAZON_BATCH_MAX_TABS = 3
+/** After a human check, only one Amazon search tab until the batch ends. */
+const AMAZON_BATCH_SERIAL_TABS = 1
 const AMAZON_BATCH_LOAD_MS = 60000
 const AMAZON_BATCH_PAGE_MS = 180000
 const AMAZON_BATCH_ENRICH_MS = 25 * 60 * 1000
+/** Cool-down after verification before opening/dispatching more work. */
+const AMAZON_BATCH_POST_VERIFY_GAP_MS = 8000
+/** Extra gap between keywords while forceSerial is on. */
+const AMAZON_BATCH_KEYWORD_GAP_MS = 5000
 const AMAZON_KEYWORD_JOB_POLL_MS = 3000
+const AMAZON_VERIFY_NOTIFICATION_ID = 'rgt-amazon-manual-verification'
+
+function amazonBatchMaxOpenTabs(batch) {
+  return batch?.forceSerial ? AMAZON_BATCH_SERIAL_TABS : AMAZON_BATCH_MAX_TABS
+}
+
+function amazonBatchShouldDeferDispatch(batch, now = Date.now()) {
+  return !!(batch?.nextDispatchAt && now < Number(batch.nextDispatchAt))
+}
+
+function notifyAmazonManualVerification(task) {
+  const keyword = String(task?.keyword || '').trim() || '当前关键词'
+  const message = `「${keyword}」需要人机验证。请点一次「I am human」，完成后将自动续采整批。`
+  try {
+    chrome.notifications.create(AMAZON_VERIFY_NOTIFICATION_ID, {
+      type: 'basic',
+      iconUrl: 'icons/icon128.png',
+      title: 'RGT：亚马逊人机验证',
+      message,
+      priority: 2,
+      requireInteraction: true
+    }, () => void chrome.runtime.lastError)
+  } catch (_) { /* notifications permission or unsupported */ }
+}
 
 let imageSearchBusy = false
 let imageSearchIntervalStarted = false
@@ -1033,15 +1064,19 @@ async function resumeAmazonKeywordBatch() {
   }
   if (batch.verificationTaskId) throw new Error('请先人工完成亚马逊人机验证并回到原搜索页')
   batch.status = 'RUNNING'
+  // Stay serial after a challenge so we do not immediately re-trigger checks.
+  batch.forceSerial = true
+  batch.nextDispatchAt = Date.now() + AMAZON_BATCH_POST_VERIFY_GAP_MS
   for (const task of batch.tasks) {
     if (task.status === 'PAUSED') {
       task.status = 'READY'
       task.dispatched = false
-      task.deadline = Date.now() + AMAZON_BATCH_PAGE_MS
+      task.deadline = Date.now() + AMAZON_BATCH_PAGE_MS + AMAZON_BATCH_POST_VERIFY_GAP_MS
     }
   }
   await saveAmazonKeywordBatch(batch)
   await syncServerAmazonKeywordJobStatus(batch, 'resume').catch(() => {})
+  try { chrome.notifications.clear(AMAZON_VERIFY_NOTIFICATION_ID, () => void chrome.runtime.lastError) } catch (_) {}
   scheduleAmazonBatchUpdate()
   return batch
 }
@@ -1097,18 +1132,50 @@ async function pauseAmazonForVerification(sender) {
   const batch = await getAmazonKeywordBatch()
   const task = batch?.tasks.find(t => t.tabId === sender?.tab?.id && !isAmazonBatchTaskTerminal(t))
   if (!task) return false
+  if (batch.status === 'PAUSED' && batch.verificationTaskId === task.taskId) {
+    await chrome.tabs.update(task.tabId, { active: true }).catch(() => {})
+    notifyAmazonManualVerification(task)
+    return true
+  }
   if (batch.status !== 'RUNNING') return batch.status === 'PAUSED'
   batch.status = 'PAUSED'
   batch.verificationTaskId = task.taskId
+  batch.forceSerial = true
+  batch.nextDispatchAt = Date.now() + AMAZON_BATCH_POST_VERIFY_GAP_MS
   task.status = 'PAUSED'
   task.error = '等待人工完成亚马逊人机验证'
   task.dispatched = false
   task.deadline = null
   if (batch.activeTaskId === task.taskId) batch.activeTaskId = null
+  // Park other tabs so we do not keep hammering Amazon during the challenge.
+  for (const other of batch.tasks) {
+    if (other.taskId === task.taskId || isAmazonBatchTaskTerminal(other)) continue
+    if (other.tabId == null) {
+      if (other.status === 'READY' || other.status === 'LOADING') {
+        other.status = 'QUEUED'
+        other.dispatched = false
+        other.deadline = null
+      }
+      continue
+    }
+    await closeAmazonBatchTab(batch, other)
+    other.tabId = null
+    other.tabCleaned = true
+    other.dispatched = false
+    other.deadline = null
+    if (other.status === 'RUNNING' || other.status === 'READY' || other.status === 'LOADING' || other.status === 'PAUSED') {
+      other.status = other.pagesDone > 0 || other.currentPage > 0 ? 'PAUSED' : 'QUEUED'
+      if (other.status === 'PAUSED') other.error = other.error || '因人机验证串行暂停'
+    }
+  }
   await saveAmazonKeywordBatch(batch)
   await chrome.alarms.clear(AMAZON_BATCH_ALARM)
   await syncServerAmazonKeywordJobStatus(batch, 'pause').catch(() => {})
+  if (sender?.tab?.windowId != null) {
+    await chrome.windows.update(sender.tab.windowId, { focused: true }).catch(() => {})
+  }
   await chrome.tabs.update(task.tabId, { active: true }).catch(() => {})
+  notifyAmazonManualVerification(task)
   return true
 }
 
@@ -1118,11 +1185,15 @@ async function getAmazonBatchTaskForTab(sender) {
   const task = batch.tasks.find(item => item.tabId === sender.tab.id && !isAmazonBatchTaskTerminal(item))
   if (!task || !matchesAmazonBatchSearch(sender.url, batch, task)) return null
   if (batch.status === 'PAUSED' && batch.verificationTaskId === task.taskId) {
+    // Back on the matching search page after the challenge — clear gate and resume whole batch.
     delete batch.verificationTaskId
     task.error = ''
+    task.status = 'PAUSED'
     await saveAmazonKeywordBatch(batch)
     await resumeAmazonKeywordBatch()
-    return amazonBatchTaskPayload(batch, { ...task, status: 'READY' })
+    const fresh = await getAmazonKeywordBatch()
+    const resumed = fresh?.tasks.find(item => item.taskId === task.taskId) || task
+    return amazonBatchTaskPayload(fresh || batch, { ...resumed, status: resumed.status === 'RUNNING' ? 'RUNNING' : 'READY' })
   }
   return batch.status === 'RUNNING' ? amazonBatchTaskPayload(batch, task) : null
 }
@@ -1189,6 +1260,7 @@ async function updateAmazonBatchFromTab(type, payload, sender) {
   if (payload.ok) {
     task.status = 'COMPLETED'
     batch.activeTaskId = null
+    if (batch.forceSerial) batch.nextDispatchAt = Date.now() + AMAZON_BATCH_KEYWORD_GAP_MS
   } else if (payload.cancelled) {
     task.status = 'CANCELLED'
     task.error = String(payload.error || '已停止')
@@ -1206,6 +1278,8 @@ async function reconcileAmazonBatch(event = {}) {
   if (batch?.status !== 'RUNNING') return
   await chrome.alarms.create(AMAZON_BATCH_ALARM, { delayInMinutes: 1 })
   const now = Date.now()
+  const deferNewWork = amazonBatchShouldDeferDispatch(batch, now)
+  const maxTabs = amazonBatchMaxOpenTabs(batch)
   for (const task of batch.tasks) {
     if (isAmazonBatchTaskTerminal(task)) {
       if (task.tabId != null && !task.tabCleaned) {
@@ -1234,7 +1308,7 @@ async function reconcileAmazonBatch(event = {}) {
     await saveAmazonKeywordBatch(batch)
   }
 
-  if (!batch.activeTaskId) {
+  if (!deferNewWork && !batch.activeTaskId) {
     const task = batch.tasks.find(item => item.status === 'READY')
     if (task) {
       task.status = 'RUNNING'
@@ -1245,7 +1319,7 @@ async function reconcileAmazonBatch(event = {}) {
     }
   }
   const active = batch.tasks.find(task => task.taskId === batch.activeTaskId)
-  if (active && active.dispatched !== true && !amazonBatchDispatches.has(active.taskId)) {
+  if (!deferNewWork && active && active.dispatched !== true && !amazonBatchDispatches.has(active.taskId)) {
     active.dispatched = false
     await saveAmazonKeywordBatch(batch)
     launchAmazonBatchTask(batch, active)
@@ -1253,7 +1327,8 @@ async function reconcileAmazonBatch(event = {}) {
 
   let openCount = batch.tasks.filter(task => task.tabId != null && !isAmazonBatchTaskTerminal(task)).length
   for (const task of batch.tasks) {
-    if (openCount >= AMAZON_BATCH_MAX_TABS) break
+    if (deferNewWork) break
+    if (openCount >= maxTabs) break
     if (task.status !== 'QUEUED' || task.tabId != null) continue
     try {
       const options = { url: 'about:blank', active: false }
@@ -1266,6 +1341,7 @@ async function reconcileAmazonBatch(event = {}) {
       task.openedHere = true
       task.status = 'LOADING'
       task.deadline = Date.now() + AMAZON_BATCH_LOAD_MS
+      if (batch.forceSerial) batch.nextDispatchAt = Date.now() + AMAZON_BATCH_KEYWORD_GAP_MS
       await saveAmazonKeywordBatch(batch)
       await chrome.tabs.update(tab.id, { url: amazonBatchSearchUrl(batch, task) })
       openCount += 1
