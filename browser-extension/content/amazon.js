@@ -653,11 +653,13 @@
 
   function isAmazonCaptchaPage() {
     const path = location.pathname || ''
-    if (/validateCaptcha|validatecaptcha|errors\/validate/i.test(path)) return true
+    if (/validateCaptcha|validatecaptcha|errors\/validate|\/ap\/challenge/i.test(path)) return true
     if (/\/sorry\//i.test(path)) return true
     if (qs('#captchacharacters, form[action*="validateCaptcha"], form[action*="Captcha"], img[src*="captcha"]')) {
       return true
     }
+    const challengeText = document.body?.innerText || ''
+    if (/check the box to continue/i.test(challengeText) && /i am human/i.test(challengeText)) return true
     const h1 = textOf(qs('h1, .a-alert-heading, #captcha-title'))
     return /robot check|enter the characters|automated access|验证码|人机验证/i.test(h1)
   }
@@ -1427,7 +1429,7 @@
     let lastProgress = 0
     const deadline = Date.now() + (waitSs ? 420000 : 90000)
     try {
-      window.scrollTo({ top: 0, behavior: 'instant' })
+      if (waitSs) window.scrollTo({ top: 0, behavior: 'instant' })
       while (Date.now() < deadline) {
         if (isAmazonCaptchaPage()) throw new Error('出现人机验证，本页未完成')
         if (currentSearchPageNumber() !== expectedPage || !sameAmazonSearchIntent(location.href, searchUrl)) {
@@ -1464,7 +1466,7 @@
           }
         }
         const height = document.scrollingElement.scrollHeight
-        const bottom = !pageCanScrollDown()
+        const bottom = !waitSs || !pageCanScrollDown()
         if (!bottom || previousHeight !== height) bottomSince = 0
         previousHeight = height
         if (bottom && !bottomSince) bottomSince = Date.now()
@@ -1474,7 +1476,7 @@
         for (const [asin, since] of pending) {
           const card = discovered.get(asin)
           const rect = card.getBoundingClientRect()
-          if (!settled && card.isConnected && (rect.bottom < 0 || rect.top > window.innerHeight)) continue
+          if (waitSs && !settled && card.isConnected && (rect.bottom < 0 || rect.top > window.innerHeight)) continue
           if (card.getAttribute('data-asin').trim().toUpperCase() !== asin) throw new Error('商品卡片 ASIN 已变化，请重试本页')
           const started = since ?? Date.now()
           if (since == null) pending.set(asin, started)
@@ -1506,15 +1508,12 @@
           await onBatchProgress({ sellerSpriteReady: [...sprite.values()].filter(hasAllSellerSpriteMetrics).length, sellerSpriteTotal: waitSs ? products.size + pending.size : 0 })
           lastProgress = Date.now()
         }
-        if (!bottom && !waiting) {
-          if (waitSs) scrollSellerSpriteViewport()
-          else window.scrollBy({ top: Math.max(1, Math.floor(window.innerHeight * 0.85)), behavior: 'instant' })
-        }
+        if (waitSs && !bottom && !waiting) scrollSellerSpriteViewport()
         await sleep(waitSs ? 400 : 200)
       }
       throw new Error(`第 ${expectedPage} 页未确认加载完整，请重试本页`)
     } finally {
-      if (sameAmazonSearchIntent(location.href, searchUrl)) window.scrollTo({ top: originalScroll, behavior: 'instant' })
+      if (waitSs && sameAmazonSearchIntent(location.href, searchUrl)) window.scrollTo({ top: originalScroll, behavior: 'instant' })
     }
   }
 
@@ -2235,7 +2234,9 @@
       }, 2200)
     } catch (e) {
       const full = e.message || String(e)
-      if (job.batchTask) {
+      if (isAmazonCaptchaPage()) {
+        await reportManualVerification().catch(() => {})
+      } else if (job.batchTask) {
         saveAmazonBatchContext(job.batchTask)
         sendAmazonBatchTaskResult(false, { error: full }).catch(() => {})
       }
@@ -2289,7 +2290,8 @@
       }, 2200)
     } catch (error) {
       const message = error?.message || String(error)
-      await sendAmazonBatchTaskResult(false, { error: message }).catch(() => {})
+      if (isAmazonCaptchaPage()) await reportManualVerification().catch(() => {})
+      else await sendAmazonBatchTaskResult(false, { error: message }).catch(() => {})
       btn.title = message
       setBtnState(btn, shortErr(message), 'rgt-err', false)
       setControlsDisabled(false)
@@ -2749,7 +2751,18 @@
     if (auto && !resumed && !scraping) scheduleAutoScrape()
   }
 
+  let reportedManualVerification = false
+  async function reportManualVerification() {
+    if (!isAmazonCaptchaPage()) return false
+    if (!reportedManualVerification) {
+      reportedManualVerification = true
+      try { await chrome.runtime.sendMessage({ type: 'RGT_AMAZON_MANUAL_VERIFICATION' }) } catch (_) { reportedManualVerification = false }
+    }
+    return true
+  }
+
   async function ensureButton() {
+    if (await reportManualVerification()) return
     const product = isProductPage()
     const search = isSearchPage()
     if (!product && !search) {
@@ -2866,6 +2879,15 @@
   ensureButton()
   let last = location.href
   setInterval(() => {
+    if (isAmazonCaptchaPage()) { reportManualVerification().catch(() => {}); return }
+    if (reportedManualVerification) {
+      reportedManualVerification = false
+      if (isSearchPage() && !scraping) {
+        if (document.getElementById(BTN_ID)) initializeAmazonSearchPage(false).catch(() => {})
+        else ensureButton().catch(() => {})
+      }
+      return
+    }
     if (location.href === last) return
     last = location.href
     if (scraping) return

@@ -219,6 +219,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true
   }
   if (handleAmazonBatchCommand(message, _sender, sendResponse)) return true
+  if (message.type === 'RGT_AMAZON_MANUAL_VERIFICATION') {
+    queueAmazonBatchOperation(() => pauseAmazonForVerification(_sender))
+      .then(ok => sendResponse({ ok })).catch(error => sendResponse({ ok: false, error: error.message }))
+    return true
+  }
   if (message.type === 'RGT_AMAZON_BATCH_TAB_READY') {
     queueAmazonBatchOperation(() => getAmazonBatchTaskForTab(_sender))
       .then((task) => sendResponse({ ok: true, task }))
@@ -1026,6 +1031,7 @@ async function resumeAmazonKeywordBatch() {
   if (!batch || batch.status !== 'PAUSED') {
     throw new Error('当前没有已暂停的批量采集')
   }
+  if (batch.verificationTaskId) throw new Error('请先人工完成亚马逊人机验证并回到原搜索页')
   batch.status = 'RUNNING'
   for (const task of batch.tasks) {
     if (task.status === 'PAUSED') {
@@ -1086,11 +1092,39 @@ function matchesAmazonBatchSearch(url, batch, task) {
   }
 }
 
+// Only observe verification state. No interaction with the security challenge.
+async function pauseAmazonForVerification(sender) {
+  const batch = await getAmazonKeywordBatch()
+  const task = batch?.tasks.find(t => t.tabId === sender?.tab?.id && !isAmazonBatchTaskTerminal(t))
+  if (!task) return false
+  if (batch.status !== 'RUNNING') return batch.status === 'PAUSED'
+  batch.status = 'PAUSED'
+  batch.verificationTaskId = task.taskId
+  task.status = 'PAUSED'
+  task.error = '等待人工完成亚马逊人机验证'
+  task.dispatched = false
+  task.deadline = null
+  if (batch.activeTaskId === task.taskId) batch.activeTaskId = null
+  await saveAmazonKeywordBatch(batch)
+  await chrome.alarms.clear(AMAZON_BATCH_ALARM)
+  await syncServerAmazonKeywordJobStatus(batch, 'pause').catch(() => {})
+  await chrome.tabs.update(task.tabId, { active: true }).catch(() => {})
+  return true
+}
+
 async function getAmazonBatchTaskForTab(sender) {
   const batch = await getAmazonKeywordBatch()
-  if (batch?.status !== 'RUNNING' || sender?.tab?.id == null) return null
+  if (!batch || sender?.tab?.id == null) return null
   const task = batch.tasks.find(item => item.tabId === sender.tab.id && !isAmazonBatchTaskTerminal(item))
-  return task && matchesAmazonBatchSearch(sender.url, batch, task) ? amazonBatchTaskPayload(batch, task) : null
+  if (!task || !matchesAmazonBatchSearch(sender.url, batch, task)) return null
+  if (batch.status === 'PAUSED' && batch.verificationTaskId === task.taskId) {
+    delete batch.verificationTaskId
+    task.error = ''
+    await saveAmazonKeywordBatch(batch)
+    await resumeAmazonKeywordBatch()
+    return amazonBatchTaskPayload(batch, { ...task, status: 'READY' })
+  }
+  return batch.status === 'RUNNING' ? amazonBatchTaskPayload(batch, task) : null
 }
 
 function failAmazonBatchTask(batch, task, error) {

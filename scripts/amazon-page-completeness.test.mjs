@@ -19,13 +19,13 @@ function scan({ allKnown = false, waitSs = false, rejectLookup = false, slow = f
   })
   const context = {
     Date: { now: () => now }, sleep: async ms => { now += ms },
-    window: { scrollY: 0, innerHeight: 100, scrollTo() {}, scrollBy() { scroll++ } },
+    window: { scrollY: 0, innerHeight: 100, scrollTo() { if (!waitSs) assert.fail("fast mode must not scroll") }, scrollBy() { assert.fail("fast mode must not scroll") } },
     document: { scrollingElement: { scrollHeight: 1000 } },
     location: { href: 'https://www.amazon.com/s?k=rack' },
     isAmazonCaptchaPage: () => false, currentSearchPageNumber: () => 1,
     sameAmazonSearchIntent: () => true, shouldWaitSellerSprite: () => waitSs,
     extractSearchKeyword: () => 'rack', marketplaceZipConfig: () => ({ site: 'US' }),
-    searchResultNodes: () => [card('A' + scroll), card('A' + scroll)],
+    searchResultNodes: () => waitSs ? [card('A' + scroll), card('A' + scroll)] : Array.from({length: 8}, (_, i) => card('A' + i)),
     pageCanScrollDown: () => scroll < 7, scrollSellerSpriteViewport: () => { scroll++ },
     chunk: ids => ids.length ? [ids] : [],
     extractCardTitle: () => "Product",
