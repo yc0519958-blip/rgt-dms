@@ -46,6 +46,10 @@ class CandidateSearchKeywordTest {
         CandidateItem item = candidates.get(id);
         assertEquals("Original", item.getTitle());
         assertEquals(Set.of("sink rack", "dish rack"), item.getSearchKeywords());
+        assertEquals(java.util.List.of("B000001234"),
+                candidates.recordSearchHits("US", java.util.List.of("B000001234", "B000005678"), "shelf"));
+        assertTrue(candidates.recordSearchHits("DE", java.util.List.of("B000001234"), "regal").isEmpty());
+        assertTrue(item.getSearchKeywords().contains("shelf"));
         assertEquals(1, candidates.search(Platform.AMAZON, null, null, false, null, false, "DISH RACK", 0, 10).getTotal());
         assertEquals(0, candidates.search(Platform.AMAZON, null, null, false, null, false, "rack", 0, 10).getTotal());
         assertEquals(java.util.List.of(id), candidates.selectionIds(Platform.AMAZON, null, SelectionGrade.PENDING, "sink rack"));

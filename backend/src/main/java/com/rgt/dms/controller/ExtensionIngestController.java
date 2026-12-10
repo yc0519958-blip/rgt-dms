@@ -51,7 +51,12 @@ public class ExtensionIngestController {
         List<String> asins = request == null ? List.of() : request.getAsins();
         String site = request == null ? null : request.getSite();
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("existing", candidateItemService.existingAmazonAsins(site, asins));
+        if (request != null && request.isRecordSearchHit()) {
+            body.put("existing", candidateItemService.recordSearchHits(site, asins, request.getKeyword()));
+            body.put("hitsRecorded", true);
+        } else {
+            body.put("existing", candidateItemService.existingAmazonAsins(site, asins));
+        }
         return ApiResponse.ok(body);
     }
 }

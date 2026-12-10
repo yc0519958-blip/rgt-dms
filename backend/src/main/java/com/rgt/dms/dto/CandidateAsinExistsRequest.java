@@ -10,5 +10,7 @@ import java.util.List;
 public class CandidateAsinExistsRequest {
     private Platform platform = Platform.AMAZON;
     private String site;
+    private String keyword;
+    private boolean recordSearchHit;
     private List<String> asins = new ArrayList<>();
 }
