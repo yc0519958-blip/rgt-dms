@@ -261,11 +261,23 @@ function Ensure-BackendJar {
     return $false
   }
 
+  # Release file lock on the fat jar before Maven repackages it.
+  if (Test-PortListening $BackendPort) {
+    Emit-Step "build" "active" "Stopping backend before rebuild…" 18 $true
+    Stop-PortProcess $BackendPort
+    Start-Sleep -Milliseconds 800
+  }
+  Get-CimInstance Win32_Process -Filter "Name='java.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and ($_.CommandLine -like '*rgt-dms-1.0.0.jar*' -or $_.CommandLine -like "*$JarPath*") } |
+    ForEach-Object {
+      try { & taskkill.exe /F /T /PID $_.ProcessId 2>$null | Out-Null } catch { }
+    }
+
   Emit-Step "build" "active" (T @(0x6B63,0x5728,0x7F16,0x8BD1,0x540E,0x7AEF,0x20,0x4A,0x41,0x52,0x2026)) 20 $true
 
   $buildLogs = Get-WritableLogPair "backend-build"
   $build = Start-Process -FilePath $MavenCmd `
-    -ArgumentList @("-q", "-DskipTests", "package") `
+    -ArgumentList @("-DskipTests", "package") `
     -WorkingDirectory $BackendDir `
     -NoNewWindow -PassThru `
     -RedirectStandardOutput $buildLogs.Out `
@@ -278,7 +290,11 @@ function Ensure-BackendJar {
   }
 
   if ($build.ExitCode -ne 0 -or -not (Test-Path $JarPath)) {
-    $script:LastErrorMsg = "Backend build failed. See scripts\logs\backend-build*.log"
+    $tailOut = Get-LogTail $buildLogs.Out 20
+    $tailErr = Get-LogTail $buildLogs.Err 20
+    $tail = @($tailErr, $tailOut) | Where-Object { $_ -and $_.Trim() } | Select-Object -First 1
+    if (-not $tail) { $tail = "exit=$($build.ExitCode); see $($buildLogs.Out) / $($buildLogs.Err)" }
+    $script:LastErrorMsg = "Backend build failed.`r`n$tail"
     Emit-Step "build" "failed" $script:LastErrorMsg -1 $false $true
     return $false
   }
