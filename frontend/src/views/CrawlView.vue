@@ -1,36 +1,27 @@
 <template>
   <div class="page-card collection-workbench">
     <header class="page-head">
-      <div>
-        <div class="eyebrow">商品研究 / COLLECTION</div>
-        <h2 class="page-title">平台采集</h2>
-        <p class="page-subtitle">管理搜索关键词、商品采集与任务进度。</p>
+      <h2 class="page-title">平台采集</h2>
+      <div class="overview-grid" aria-label="采集概览">
+        <button type="button" class="overview-card" title="打开清洗队列" @click="activeTab = 'results'">
+          <span>待清洗 RAW</span><strong>{{ stats.rawPending || 0 }}</strong>
+        </button>
+        <button type="button" class="overview-card" title="查看候选数据" @click="router.push({ path: '/candidate-data', query: { platform: 'AMAZON' } })">
+          <span>Amazon 候选</span><strong>{{ amazonCandidateTotal }}</strong>
+        </button>
+        <button type="button" class="overview-card" title="查看任务记录" @click="activeTab = 'jobs'">
+          <span>采集任务</span><strong>{{ jobsTableRows.length }}</strong>
+        </button>
       </div>
       <div class="head-actions">
-        <el-button :loading="loading || resultsLoading" @click="refreshAll">刷新数据</el-button>
-        <el-button @click="goClean">标准化清洗</el-button>
+        <el-button size="small" :loading="loading || resultsLoading" @click="refreshAll">刷新数据</el-button>
+        <el-button size="small" @click="goClean">标准化清洗</el-button>
       </div>
     </header>
-    <div class="overview-grid">
-      <button type="button" class="overview-card" @click="activeTab = 'results'">
-        <span>待清洗 RAW</span><strong>{{ stats.rawPending || 0 }}</strong><small>打开清洗队列 →</small>
-      </button>
-      <button type="button" class="overview-card" @click="router.push({ path: '/candidate-data', query: { platform: 'AMAZON' } })">
-        <span>Amazon 候选商品</span><strong>{{ amazonCandidateTotal }}</strong><small>查看候选数据 →</small>
-      </button>
-      <button type="button" class="overview-card" @click="activeTab = 'jobs'">
-        <span>采集任务</span><strong>{{ jobsTableRows.length }}</strong><small>查看任务记录 →</small>
-      </button>
-      <div class="overview-card mode-overview">
-        <span>当前采集配置</span><strong class="mode-value">{{ form.platform === 'AMAZON' ? (waitSellerSprite ? '精准模式' : '快速模式') : '平台采集' }}</strong>
-        <small>{{ form.platform === 'AMAZON' ? (waitSellerSprite ? '含卖家精灵数据' : '仅平台原生数据') : '按平台配置运行' }}</small>
-      </div>
-    </div>
 
-    <section class="collect-bar">
-      <div class="section-heading"><div><h3>新建采集</h3><p>选择平台与搜索范围，按关键词或链接采集。</p></div></div>
+    <section class="collect-bar" aria-label="新建采集">
       <div class="collect-input-row">
-      <el-select
+      <el-select size="small"
         v-model="form.platform"
         class="platform-select"
         filterable
@@ -45,7 +36,7 @@
         />
       </el-select>
 
-      <el-select
+      <el-select size="small"
         v-if="currentProfile.sites.length"
         v-model="form.site"
         class="site-select"
@@ -69,7 +60,7 @@
           @click="form.mode = m"
         >{{ modeLabel(m) }}</button>
       </div>
-      <el-select
+      <el-select size="small"
         v-else
         v-model="form.mode"
         class="mode-select"
@@ -83,7 +74,7 @@
         />
       </el-select>
 
-      <el-input
+      <el-input size="small"
         v-model="form.query"
         clearable
         class="query-input"
@@ -91,9 +82,9 @@
         @keyup.enter="runCollect"
       />
 
-      <el-button type="primary" class="collect-btn" :loading="collecting" @click="runCollect">采集</el-button>
-      <el-button v-if="form.platform === 'AMAZON' && form.mode === 'keyword'" @click="amazonBatchDialogVisible = true">批量关键词</el-button>
-      <el-button v-if="form.platform === 'AMAZON' && form.mode === 'keyword' && form.query.trim()"
+      <el-button size="small" type="primary" class="collect-btn" :loading="collecting" @click="runCollect">采集</el-button>
+      <el-button size="small" v-if="form.platform === 'AMAZON' && form.mode === 'keyword'" @click="amazonBatchDialogVisible = true">批量关键词</el-button>
+      <el-button size="small" v-if="form.platform === 'AMAZON' && form.mode === 'keyword' && form.query.trim()"
         link type="primary" @click="viewKeywordCandidates(form.query)">查看同词商品</el-button>
       </div>
 
@@ -101,7 +92,7 @@
         <div class="page-range-row">
         <span class="amazon-page-settings-title">搜索页范围</span>
         <span class="amazon-page-settings-label">从</span>
-        <el-input-number
+        <el-input-number size="small"
           v-model="amazonPageRange.startPage"
           :min="1"
           :max="9999"
@@ -111,7 +102,7 @@
           @change="saveAmazonPageRange"
         />
         <span class="amazon-page-settings-label">页到</span>
-        <el-input-number
+        <el-input-number size="small"
           v-model="amazonPageRange.endPage"
           :min="0"
           :max="9999"
@@ -124,14 +115,14 @@
         <span class="amazon-page-settings-hint">结束页填 0 自动抓到末页</span>
         </div>
         <div class="mode-choice" role="group" aria-label="采集模式">
-          <button type="button" :aria-pressed="!waitSellerSprite" :class="{ selected: !waitSellerSprite }" @click="waitSellerSprite = false; saveWaitSellerSprite()">
-            <strong>快速采集</strong><small>原生商品 · 无强制滚动</small>
+          <button type="button" title="仅采集平台原生商品数据" :aria-pressed="!waitSellerSprite" :class="{ selected: !waitSellerSprite }" @click="waitSellerSprite = false; saveWaitSellerSprite()">
+            <strong>快速采集</strong><small>原生数据</small>
           </button>
-          <button type="button" :aria-pressed="waitSellerSprite" :class="{ selected: waitSellerSprite }" @click="waitSellerSprite = true; saveWaitSellerSprite()">
-            <strong>精准采集</strong><small>等待卖家精灵核心参数</small>
+          <button type="button" title="等待卖家精灵核心参数" :aria-pressed="waitSellerSprite" :class="{ selected: waitSellerSprite }" @click="waitSellerSprite = true; saveWaitSellerSprite()">
+            <strong>精准采集</strong><small>卖家精灵</small>
           </button>
         </div>
-        <p class="settings-note">已有 ASIN 不重复入库，保留关键词关联。遇到安全验证时暂停并保留进度。</p>
+        <p class="settings-note">ASIN 去重 · 保留搜索词 · 验证时暂停</p>
       </div>
     </section>
 
@@ -145,42 +136,28 @@
       :description="amazonAutoJobDescription"
       @close="amazonAutoJob = null"
     />
-    <el-alert
-      v-if="amazonBatch"
-      class="amazon-batch-alert"
-      :type="amazonBatchStatusType"
-      :closable="amazonBatchIsTerminal"
-      show-icon
-      :title="amazonBatchTitle"
-      :description="amazonBatchProgressText"
-      @close="clearAmazonBatchDisplay"
-    />
-    <div v-if="amazonBatch && !amazonBatchIsTerminal" class="amazon-batch-controls">
-      <el-button
-        v-if="amazonBatch.status === 'RUNNING'"
-        size="small"
-        :loading="amazonBatchControlBusy"
-        @click="controlAmazonKeywordBatch('PAUSE')"
-      >暂停</el-button>
-      <el-button
-        v-if="amazonBatch.status === 'PAUSED' && !amazonBatch.verificationTaskId"
-        type="primary"
-        size="small"
-        :loading="amazonBatchControlBusy"
-        @click="controlAmazonKeywordBatch('RESUME')"
-      >继续</el-button>
-      <el-button
-        type="danger"
-        plain
-        size="small"
-        :loading="amazonBatchControlBusy"
-        @click="controlAmazonKeywordBatch('STOP')"
-      >停止</el-button>
-    </div>
     <section v-if="amazonBatch" class="batch-workbench">
-      <div class="section-heading"><div><h3>批量任务进度</h3><p>按关键词查看页码、入库结果及异常。</p></div><strong>{{ amazonBatchCompleted }}/{{ amazonBatch.tasks.length }} 已完成</strong></div>
-      <el-progress :percentage="amazonBatchPercent" :stroke-width="8" :format="value => value + '% 已处理'" />
-      <el-table :data="amazonBatch.tasks" size="small" row-key="taskId" max-height="340" empty-text="暂无关键词">
+      <div class="batch-heading">
+        <div class="batch-caption">
+          <h3>批量任务进度</h3>
+          <el-tag size="small" effect="plain" :type="amazonBatchStatusType === 'error' ? 'danger' : amazonBatchStatusType">{{ amazonBatchTitle }}</el-tag>
+        </div>
+        <div class="batch-meter" :aria-label="`已处理 ${amazonBatchPercent}%，成功 ${amazonBatchCompleted} / ${amazonBatch.tasks.length}`">
+          <el-progress :percentage="amazonBatchPercent" :stroke-width="5" :color="amazonBatchProgressColor" :format="value => value + '% 已处理'" />
+        </div>
+        <div class="amazon-batch-controls">
+          <template v-if="!amazonBatchIsTerminal">
+            <el-button v-if="amazonBatch.status === 'RUNNING'" size="small" :loading="amazonBatchControlBusy" @click="controlAmazonKeywordBatch('PAUSE')">暂停</el-button>
+            <el-button v-if="amazonBatch.status === 'PAUSED' && !amazonBatch.verificationTaskId" type="primary" size="small" :loading="amazonBatchControlBusy" @click="controlAmazonKeywordBatch('RESUME')">继续</el-button>
+            <el-button type="danger" plain size="small" :loading="amazonBatchControlBusy" @click="controlAmazonKeywordBatch('STOP')">停止</el-button>
+          </template>
+          <el-button size="small" text :aria-expanded="batchDetailsExpanded" aria-controls="collection-batch-details" @click="batchDetailsExpanded = !batchDetailsExpanded">{{ batchDetailsExpanded ? '收起明细' : '展开明细' }}</el-button>
+          <el-button v-if="amazonBatchIsTerminal" size="small" text @click="clearAmazonBatchDisplay">关闭</el-button>
+        </div>
+      </div>
+      <p class="batch-message" :class="'batch-message--' + amazonBatchStatusType" role="status">{{ amazonBatchProgressText }}</p>
+      <div id="collection-batch-details" v-show="batchDetailsExpanded">
+        <el-table :data="amazonBatch.tasks" size="small" row-key="taskId" max-height="140" empty-text="暂无关键词">
         <el-table-column prop="keyword" label="关键词" min-width="170" show-overflow-tooltip />
         <el-table-column label="状态" width="125"><template #default="{ row }"><el-tag :type="amazonBatchTaskType(row.status)" effect="plain" size="small">{{ row.error?.includes('人机验证') && row.status === 'PAUSED' ? '等待验证' : amazonBatchTaskLabel(row.status) }}</el-tag></template></el-table-column>
         <el-table-column label="当前页" width="90"><template #default="{ row }">{{ row.currentPage || '—' }}</template></el-table-column>
@@ -190,7 +167,8 @@
         <el-table-column v-if="amazonBatch.waitSellerSprite !== false" label="精灵完整" width="100"><template #default="{ row }">{{ row.sellerSpriteCount ?? '—' }}</template></el-table-column>
         <el-table-column label="异常信息" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ row.error || '—' }}</template></el-table-column>
         <el-table-column label="结果" width="90"><template #default="{ row }"><el-button link type="primary" @click="viewKeywordCandidates(row.keyword)">候选</el-button></template></el-table-column>
-      </el-table>
+        </el-table>
+      </div>
     </section>
 
     <el-dialog v-model="amazonBatchDialogVisible" title="批量搜索关键词" width="min(640px, calc(100vw - 32px))" destroy-on-close>
@@ -226,8 +204,8 @@
     <el-tabs v-model="activeTab" class="collect-tabs" @tab-change="onTabChange">
       <el-tab-pane label="RAW / 清洗队列" name="results">
         <div class="toolbar result-filters">
-          <span class="result-hint">此列表只显示 RAW 清洗队列；Amazon 新采集记录请到候选数据查看。</span>
-          <el-select v-model="resultFilter.platform" clearable placeholder="平台" style="width:140px" @change="loadResults">
+          <span class="result-hint">RAW 清洗队列 · Amazon 采集结果请到候选数据查看。</span>
+          <el-select size="small" v-model="resultFilter.platform" clearable placeholder="平台" style="width:140px" @change="loadResults">
             <el-option
               v-for="p in platformOptions"
               :key="p.code"
@@ -236,20 +214,20 @@
             />
           </el-select>
           <el-input
-            v-model="resultFilter.jobId"
+            size="small" v-model="resultFilter.jobId"
             clearable
             placeholder="任务 ID"
             style="width:120px"
             @clear="loadResults"
             @keyup.enter="loadResults"
           />
-          <el-button @click="loadResults">查询</el-button>
+          <el-button size="small" @click="loadResults">查询</el-button>
         </div>
 
         <el-table
           :data="rawItems"
           v-loading="resultsLoading"
-          stripe
+          stripe size="small"
           row-key="id"
           empty-text="暂无结果"
         >
@@ -260,7 +238,7 @@
                 :src="row.imageUrl"
                 fit="cover"
                 referrerpolicy="no-referrer"
-                style="width:48px;height:48px;border-radius:4px"
+                style="width:40px;height:40px;border-radius:4px"
                 :preview-src-list="[row.imageUrl]"
                 preview-teleported
               />
@@ -325,7 +303,7 @@
       </el-tab-pane>
 
       <el-tab-pane label="采集任务" name="jobs">
-        <el-table :data="jobsTableRows" v-loading="loading" stripe empty-text="暂无任务" row-key="rowKey">
+        <el-table :data="jobsTableRows" v-loading="loading" stripe size="small" empty-text="暂无任务" row-key="rowKey">
           <el-table-column label="ID" width="90">
             <template #default="{ row }">
               <span v-if="row.rowKind === 'keyword-batch'">K-{{ row.id }}</span>
@@ -786,6 +764,8 @@ const amazonBatchDialogVisible = ref(false)
 const amazonBatchKeywords = ref('')
 const amazonBatchStarting = ref(false)
 const amazonBatch = ref(null)
+const batchDetailsExpanded = ref(true)
+watch(() => amazonBatch.value?.batchId, () => { batchDetailsExpanded.value = true })
 const amazonBatchStatusError = ref('')
 const amazonAutoJob = ref(null)
 const amazonAutoJobSubmitting = ref(false)
@@ -818,6 +798,12 @@ const amazonBatchStatusType = computed(() => {
   }
   return 'info'
 })
+const amazonBatchProgressColor = computed(() => ({
+  error: '#b42338',
+  warning: '#b7791f',
+  success: '#15803d',
+  info: '#64748b'
+})[amazonBatchStatusType.value])
 const amazonBatchTitle = computed(() => {
   if (!amazonBatch.value) return ''
   const tasks = amazonBatch.value.tasks || []
@@ -2278,44 +2264,72 @@ onBeforeUnmount(() => {
     min-width: 100%;
   }
 }
-/* Collection workspace: compact neutral surfaces with a restrained brand accent. */
-.collection-workbench { --work-accent: #b42338; --work-border: #e4e8ee; }
-.collection-workbench .page-head { margin-bottom: 20px; }
-.collection-workbench .page-title { font-size: 26px; color: #15243b; letter-spacing: -.5px; }
-.eyebrow { color: #64748b; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; margin-bottom: 6px; }
-.page-subtitle, .section-heading p { color: #64748b; font-size: 13px; margin: 5px 0 0; }
-.head-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.head-actions :deep(.el-button + .el-button) { margin-left: 0; }
-.overview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
-.overview-card { display: flex; flex-direction: column; gap: 7px; text-align: left; padding: 16px 18px; border: 1px solid var(--work-border); border-radius: 12px; background: #fff; color: #334155; min-width: 0; }
-button.overview-card { cursor: pointer; font: inherit; }
-button.overview-card:hover, button.overview-card:focus-visible { border-color: var(--work-accent); outline: none; }
-.overview-card span { font-size: 12px; font-weight: 600; }
-.overview-card strong { font-size: 30px; letter-spacing: -1px; color: #15243b; font-variant-numeric: tabular-nums; }
-.overview-card small { font-size: 11px; color: #64748b; }
-.overview-card .mode-value { font-size: 23px; letter-spacing: 0; }
-.mode-overview { background: #f8fafc; }
-.collection-workbench .collect-bar { display: block; background: #fff; border: 1px solid var(--work-border); padding: 18px; border-radius: 14px; }
-.section-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom: 14px; }
-.section-heading h3 { font-size: 16px; font-weight: 650; margin: 0; color: #15243b; }
-.section-heading > strong { font-size: 13px; color: #475569; }
-.collect-input-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.collect-input-row :deep(.el-button + .el-button) { margin-left: 0; }
-.collection-workbench .amazon-page-settings { margin-top: 16px; padding-top: 16px; border-color: var(--work-border); gap: 14px; }
-.page-range-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.mode-choice { display: flex; flex-wrap: wrap; gap: 8px; }
-.mode-choice button { cursor:pointer; text-align:left; padding: 10px 14px; border: 1px solid var(--work-border); background:#fff; border-radius:9px; color:#334155; min-width: 145px; }
-.mode-choice button.selected { border-color: var(--work-accent); background:#fff6f7; }
-.mode-choice button:focus-visible { outline:2px solid var(--work-accent); outline-offset:2px; }
-.mode-choice strong, .mode-choice small { display:block; }
-.mode-choice small { font-size:11px; color:#64748b; margin-top:4px; }
-.settings-note { width:100%; margin:0; color:#64748b; line-height:1.6; }
-.batch-workbench { border:1px solid var(--work-border); background:#fff; border-radius:14px; padding:16px; margin-bottom:16px; }
-.batch-workbench :deep(.el-progress) { margin-bottom:12px; }
-.raw-error { font-size:11px; color:#b42338; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:4px; }
-.collection-workbench :deep(.el-table th.el-table__cell) { background: #f7f9fc; color:#475569; font-weight:600; }
-.collection-workbench :deep(.el-table td.el-table__cell) { padding: 10px 0; }
-.collection-workbench :deep(.el-tabs__item) { font-weight:600; }
-@media(max-width: 900px) { .overview-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .collection-workbench .page-head { align-items:flex-start; flex-wrap:wrap; } }
-@media(max-width: 480px) { .overview-card { padding:12px; } .overview-card strong { font-size:24px; } .collection-workbench .collect-bar { padding:12px; } .mode-choice button { min-width:0; flex:1; } }
+/* Compact collection workspace: keep the search form and status above the data. */
+.collection-workbench { --work-accent: #b42338; --work-border: #e4e8ee; padding: 9px 12px; }
+.collection-workbench .page-head { margin-bottom: 8px; gap: 12px; flex-wrap: wrap; min-height: 28px; }
+.collection-workbench .page-title { font-size: 18px; color: #15243b; letter-spacing: -.2px; white-space: nowrap; }
+.head-actions, .overview-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.overview-grid { margin-left: auto; }
+.head-actions :deep(.el-button + .el-button), .collect-input-row :deep(.el-button + .el-button), .amazon-batch-controls :deep(.el-button + .el-button) { margin-left: 0; }
+.overview-card { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; padding: 3px 9px; border: 1px solid var(--work-border); border-radius: 6px; background: #f8fafc; color: #475569; }
+button.overview-card { cursor: pointer; font: inherit; line-height: 1.2; }
+button.overview-card:hover, button.overview-card:focus-visible { border-color: var(--work-accent); outline: 1px solid var(--work-accent); }
+.overview-card span { font-size: 12px; font-weight: 500; }
+.overview-card strong { font-size: 15px; color: #15243b; font-variant-numeric: tabular-nums; }
+.collection-workbench .collect-bar { display: block; background: #fff; border: 1px solid var(--work-border); padding: 7px 9px; border-radius: 8px; margin-bottom: 7px; }
+.collect-input-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.collect-input-row .platform-select { width: 108px; }
+.collect-input-row .site-select { width: 100px; }
+.collect-input-row .query-input { min-width: 180px; }
+.collect-input-row .collect-btn { min-width: 64px; }
+.collect-input-row .seg { padding: 2px; border-radius: 6px; }
+.collect-input-row .seg-btn { padding: 4px 10px; border-radius: 4px; font-size: 12px; line-height: 16px; }
+.collection-workbench .amazon-page-settings { margin-top: 5px; padding-top: 5px; border-color: var(--work-border); gap: 6px 12px; }
+.page-range-row { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+.amazon-page-settings :deep(.el-input-number) { width: 82px; }
+.mode-choice { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
+.mode-choice button { display:inline-flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap; padding:4px 8px; border:1px solid var(--work-border); background:#fff; border-radius:5px; color:#334155; line-height:16px; }
+.mode-choice button.selected { border-color:var(--work-accent); background:#fff6f7; color:var(--work-accent); }
+.mode-choice button:focus-visible { outline:2px solid var(--work-accent); outline-offset:1px; }
+.mode-choice strong { font-size:12px; font-weight:600; }
+.mode-choice small { font-size:11px; color:#64748b; }
+.settings-note { margin:0 0 0 auto; color:#64748b; font-size:11px; line-height:1.4; }
+.batch-workbench { border:1px solid var(--work-border); background:#fff; border-radius:8px; padding:7px 9px; margin-bottom:7px; }
+.batch-heading, .batch-caption, .amazon-batch-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.batch-heading { justify-content:space-between; }
+.batch-caption { min-width:0; }
+.batch-caption h3 { font-size:13px; font-weight:650; margin:0; color:#15243b; white-space:nowrap; }
+.batch-caption :deep(.el-tag) { white-space:normal; height:auto; min-height:20px; max-width:100%; }
+.batch-meter { flex:1; min-width:140px; max-width:320px; }
+.amazon-batch-controls { margin:0; }
+.batch-message { color:#64748b; font-size:12px; line-height:1.4; overflow-wrap:anywhere; margin:3px 0 5px; }
+.batch-message--error { color:#b42338; }
+.batch-message--warning { color:#92400e; }
+.raw-error { font-size:11px; color:#b42338; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px; }
+.collection-workbench :deep(.el-table th.el-table__cell) { background:#f7f9fc; color:#475569; font-weight:600; }
+.collection-workbench :deep(.el-table td.el-table__cell), .collection-workbench :deep(.el-table th.el-table__cell) { padding:4px 0; }
+.batch-workbench :deep(.el-table .cell) { line-height:19px; }
+.collection-workbench .amazon-batch-alert, .collection-workbench .ingest-wait-alert { margin-bottom:7px; }
+.collection-workbench :deep(.el-alert) { padding:6px 9px; }
+.collection-workbench :deep(.el-alert__description) { margin-top:2px; }
+.collection-workbench .collect-tabs { margin-top:0; --el-tabs-header-height:32px; }
+.collect-tabs :deep(.el-tabs__header) { margin-bottom:7px; }
+.collect-tabs :deep(.el-tabs__item) { font-weight:600; font-size:13px; }
+.collection-workbench .result-filters { margin-bottom:6px; gap:6px; }
+.collection-workbench .pager { margin-top:6px; }
+@media(max-width: 900px) {
+  .overview-grid { margin-left:0; }
+  .head-actions { margin-left:auto; }
+  .settings-note { margin-left:0; }
+}
+@media(max-width: 600px) {
+  .collection-workbench { padding:8px; }
+  .collection-workbench .page-head { gap:6px; }
+  .overview-grid { order:3; width:100%; }
+  .collect-input-row .query-input { flex-basis:100%; min-width:0; }
+  .batch-meter { max-width:none; }
+  .batch-heading { align-items:flex-start; }
+  .batch-caption { flex-basis:100%; }
+  .batch-caption :deep(.el-tag) { max-width:100%; }
+}
 </style>
