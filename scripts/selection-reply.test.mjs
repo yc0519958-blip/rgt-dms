@@ -279,3 +279,31 @@ test('the idle manual check offers retry only after verifying the unsent draft',
   assert.equal(retries, 1)
   assert.equal(button.textContent, '检查当前回复')
 })
+
+test('v2 vision result requires exact image position, ID, nonempty note and missing-image review', () => {
+  const f = fixture()
+  const scoped = { ...task, expectedIds: [19, 20], expectedCount: 2, requirePosition: true, missingImageIds: [20] }
+  const good = { batchId, items: [
+    { index: 1, id: 19, grade: 'QUALIFIED', note: '主体清楚，未见品牌' },
+    { index: 2, id: 20, grade: 'CONDITIONAL', note: '主图未加载，需重新核查' }
+  ] }
+  assert.equal(f.ready(good, scoped), true)
+  f.page([
+    f.node('article', {'data-message-author-role':'user'}, scoped.prompt),
+    f.node('article', {'data-message-author-role':'assistant'}, JSON.stringify(good))
+  ])
+  assert.equal(f.inspect(scoped).parsed?.items[0].index, 1)
+  assert.equal(f.ready(f.inspect(scoped).parsed, scoped), true)
+  for (const mutate of [
+    x => { x.items[0].index = 2 },
+    x => { x.items.reverse() },
+    x => { x.items[0].note = '' },
+    x => { x.items[0].grade = 'PASS' },
+    x => { x.items[1].grade = 'QUALIFIED' },
+    x => { delete x.items[0].index }
+  ]) {
+    const result = structuredClone(good)
+    mutate(result)
+    assert.equal(f.ready(result, scoped), false)
+  }
+})

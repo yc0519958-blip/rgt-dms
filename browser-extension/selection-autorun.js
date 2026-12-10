@@ -366,7 +366,7 @@ async function adoptAutorunBatch(run, batchId, oldConversation) {
     return
   }
   const now = Date.now()
-  run.batch = { batchId, expectedIds, size: ids.length, createdAt: now, dispatchedAt: now,
+  run.batch = { batchId, expectedIds, ...autorunMatrixProtocol(matrix), size: ids.length, createdAt: now, dispatchedAt: now,
     submissionState: 'attempted', conversationUrl }
   resetAutorunDeadline(run.batch)
   run.status = conversationUrl ? 'waiting' : 'paused'
@@ -467,20 +467,57 @@ function sameAutorunPosition(current, previous) {
     current.batch?.batchId === previous.batch?.batchId
 }
 
+// The matrix must account for every requested candidate, in order. A silent
+// omission is not a skip: only the backend's explicit skippedIds is accepted.
+function validateAutorunMatrix(matrix, ids) {
+  const groups = matrix?.groups
+  const skipped = matrix?.skippedIds || []
+  if (!Array.isArray(groups) || !Array.isArray(skipped) || groups.length > 1 ||
+      groups.some(group => !Array.isArray(group.cells) || !group.cells.length)) {
+    throw new Error('矩阵分组格式有误，已暂停当前组')
+  }
+  const cells = groups.flatMap(group => group.cells)
+  const expected = cells.map(cell => cell?.id)
+  const accounted = [...expected, ...skipped]
+  if (accounted.length !== ids.length || new Set(accounted).size !== ids.length ||
+      accounted.some(id => !ids.includes(id)) ||
+      expected.some((id, i) => id !== ids.filter(x => !skipped.includes(x))[i])) {
+    throw new Error('矩阵存在漏项、重复或顺序错位，已暂停当前组')
+  }
+  if (expected.length && (!/^CS-[A-Z0-9]{12}$/.test(matrix.batchId || '') || !matrix.prompt)) {
+    throw new Error('矩阵批次或提示词有误，已暂停当前组')
+  }
+  return expected
+}
+
+function autorunMatrixProtocol(matrix) {
+  return {
+    requirePosition: matrix.prompt?.includes('RGT_SELECTION_V2') === true,
+    missingImageIds: (matrix.groups || []).flatMap(group => group.cells || [])
+      .filter(cell => cell.missingImage === true).map(cell => cell.id)
+  }
+}
+
+function validateAutorunPng(buf) {
+  const bytes = new Uint8Array(buf)
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10]
+  if (bytes.length < 33 || signature.some((byte,i) => bytes[i] !== byte) ||
+      bytes[12] !== 73 || bytes[13] !== 72 || bytes[14] !== 68 || bytes[15] !== 82) {
+    throw new Error('矩阵文件不是有效 PNG，未发送')
+  }
+  const header = new DataView(buf)
+  const width = header.getUint32(16), height = header.getUint32(20)
+  if (!width || !height || width * height > 50000000 || bytes.length > 20 * 1024 * 1024) {
+    throw new Error('矩阵尺寸或文件大小异常，未发送')
+  }
+}
+
 async function generateAutorunMatrix(run) {
   const ids = run.ids.slice(run.cursor, run.cursor + autorunKeywordPlan(run).nextSize)
   const result = await autorunRequest(run, '/api/candidate-data/selection/matrix', {
     method: 'POST', body: { candidateIds: ids, rows: run.rows, cols: run.cols }, timeout: 65000
   })
-  const cells = (result?.groups || []).flatMap(group => group.cells || [])
-  const expectedIds = cells.map(cell => cell.id)
-  if (!expectedIds.length && ids.some(id => !result?.skippedIds?.includes(id))) {
-    throw new Error('矩阵生成结果缺少候选，已暂停在当前组')
-  }
-  if (expectedIds.length && (!/^CS-[A-Z0-9]{12}$/.test(result.batchId || '') || !result.prompt ||
-      new Set(expectedIds).size !== expectedIds.length || expectedIds.some(id => !ids.includes(id)))) {
-    throw new Error('矩阵生成结果有误，请检查当前组')
-  }
+  const expectedIds = validateAutorunMatrix(result, ids)
   await autorunSerial(async () => {
     const current = await readAutorun()
     if (!sameAutorunPosition(current, run) || !AUTORUN_ACTIVE.has(current.status)) return
@@ -490,6 +527,7 @@ async function generateAutorunMatrix(run) {
       current.batch = {
         batchId: result.batchId,
         expectedIds,
+        ...autorunMatrixProtocol(result),
         size: ids.length,
         createdAt: Date.now(),
         dispatchedAt: 0,
@@ -513,7 +551,12 @@ async function loadAutorunTask(run, matrix) {
   }
   matrix ||= await autorunRequest(run, '/api/candidate-data/selection/matrix/' + batch.batchId)
   const imageUrls = (matrix?.groups || []).map(group => group.imageUrl)
-  if (!matrix?.prompt || !imageUrls.length) throw new Error('无法恢复当前组的矩阵')
+  const restoredIds = (matrix?.groups || []).flatMap(group => group.cells || []).map(cell => cell.id)
+  if (matrix?.batchId !== batch.batchId || !matrix.prompt || imageUrls.length !== 1 ||
+      restoredIds.length !== batch.expectedIds.length ||
+      restoredIds.some((id, i) => id !== batch.expectedIds[i])) {
+    throw new Error('恢复的矩阵与本组 ID 不一致，未发送')
+  }
   const images = await Promise.all(imageUrls.map(async (path, index) => {
     const prefix = '/api/candidate-data/selection/files/' + batch.batchId + '/'
     if (!path?.startsWith(prefix) || !/^group-\d+\.png$/.test(path.slice(prefix.length))) {
@@ -522,7 +565,7 @@ async function loadAutorunTask(run, matrix) {
     const resp = await autorunRequest(run, path)
     if (!resp?.arrayBuffer) throw new Error('矩阵 PNG 下载失败')
     const buf = await resp.arrayBuffer()
-    if (!buf.byteLength) throw new Error('矩阵 PNG 没有内容')
+    validateAutorunPng(buf)
     return {
       name: `${batch.batchId}-group-${index + 1}.png`,
       mime: 'image/png',
@@ -536,6 +579,7 @@ async function loadAutorunTask(run, matrix) {
     prompt: (autorunKeywordPlan(run).keyword ? `当前搜索关键词：${autorunKeywordPlan(run).keyword}。\n` : '') + matrix.prompt,
     images,
     expectedIds: batch.expectedIds,
+    ...autorunMatrixProtocol(matrix),
     expectedCount: batch.expectedIds.length,
     autorun: true
   }
@@ -821,7 +865,8 @@ async function getAutorunTask(sender, observeOnly = false) {
   try {
     const task = readOnly ? {
       runId: run.runId, batchId: run.batch.batchId, createdAt: run.batch.createdAt,
-      expectedIds: run.batch.expectedIds, expectedCount: run.batch.expectedIds.length, observeOnly: true
+      expectedIds: run.batch.expectedIds, expectedCount: run.batch.expectedIds.length,
+      requirePosition: run.batch.requirePosition, missingImageIds: run.batch.missingImageIds, observeOnly: true
     } : await loadAutorunTask(run)
     const current = await readAutorun()
     if (!sameAutorunPosition(current, run) || (!current.inFlight && !(readOnly && current.status === 'paused'))) {
@@ -886,10 +931,28 @@ function retryUnsentAutorun(message, sender) {
   })
 }
 
+function validateAutorunRatings(batch, items) {
+  if (!Array.isArray(items) || items.length !== batch.expectedIds.length) {
+    throw new Error('回复条数与当前矩阵不一致')
+  }
+  const ids = new Set(items.map(item => item?.id))
+  if (ids.size !== batch.expectedIds.length || batch.expectedIds.some(id => !ids.has(id))) {
+    throw new Error('回复有缺失、重复或不属于本组的候选 ID')
+  }
+  if (batch.requirePosition && items.some((item, i) =>
+      item.index !== i + 1 || item.id !== batch.expectedIds[i] ||
+      !['QUALIFIED', 'CONDITIONAL', 'DISQUALIFIED'].includes(item.grade) ||
+      typeof item.note !== 'string' || !item.note.trim() || item.note.length > 500 ||
+      (batch.missingImageIds?.includes(item.id) && item.grade !== 'CONDITIONAL'))) {
+    throw new Error('评级序号、ID、备注或缺图状态不符合当前矩阵')
+  }
+}
+
 async function applyAutorunResult(run, payload) {
+  validateAutorunRatings(run.batch, payload.items)
   const data = await autorunRequest(run, '/api/candidate-data/selection/apply', {
     method: 'POST',
-    body: { batchId: payload.batchId, items: payload.items }
+    body: { batchId: payload.batchId, items: payload.items.map(({ id, grade, note }) => ({ id, grade, note })) }
   })
   if (data?.batchId !== payload.batchId || data.updated !== run.batch.expectedIds.length) {
     const error = new Error('后台确认的批次号或保存条数不一致')
@@ -930,13 +993,7 @@ function applyAutorunFromChatgpt(message, sender) {
     if (!await matchesAutorunTask(run, sender, payload?.batchId, payload?.createdAt ?? message.createdAt)) {
       throw new Error('回复不属于当前自动选品批次')
     }
-    if (!Array.isArray(payload.items) || payload.items.length !== run.batch.expectedIds.length) {
-      throw new Error('回复条数与当前矩阵不一致')
-    }
-    const ids = new Set(payload.items.map(item => item?.id))
-    if (ids.size !== run.batch.expectedIds.length || run.batch.expectedIds.some(id => !ids.has(id))) {
-      throw new Error('回复有缺失、重复或不属于本组的候选 ID')
-    }
+    validateAutorunRatings(run.batch, payload.items)
     if (run.batch.pendingResult && run.retryAt > Date.now()) return { queued: true }
     run.batch.pendingResult = payload.items
     run.batch.writeAttempts = 0

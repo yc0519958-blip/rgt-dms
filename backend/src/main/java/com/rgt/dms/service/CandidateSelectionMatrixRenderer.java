@@ -28,11 +28,11 @@ public class CandidateSelectionMatrixRenderer {
 
     /** AI-vision friendly: larger product tile + high-contrast ID bar. */
     private static final int CELL_W = 560;
-    private static final int CELL_H = 660;
+    private static final int CELL_H = 690;
     private static final int IMG_SIZE = 480;
     private static final int PAD = 24;
     private static final int HEADER_H = 72;
-    private static final int ID_BAR_H = 56;
+    private static final int ID_BAR_H = 64;
     private static final int CONNECT_TIMEOUT_MS = 4000;
     private static final int READ_TIMEOUT_MS = 6000;
     private static final int MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -68,7 +68,7 @@ public class CandidateSelectionMatrixRenderer {
                 int x = PAD + c * CELL_W;
                 int y = HEADER_H + PAD + r * CELL_H;
                 CandidateSelectionMatrixResponse.Cell cell = i < cells.size() ? cells.get(i) : null;
-                drawCell(g, x, y, cell, cell == null ? null : images.get(i), i + 1);
+                if (cell != null) drawCell(g, x, y, cell, images.get(i), i + 1);
             }
         } finally {
             g.dispose();
@@ -125,11 +125,11 @@ public class CandidateSelectionMatrixRenderer {
             int x = PAD + (i % cols) * CELL_W;
             int y = HEADER_H + PAD + (i / cols) * CELL_H;
             int ix = x + (CELL_W - IMG_SIZE) / 2;
-            int iy = y + 22;
+            int iy = y + 74;
             svgRect(svg, x + 10, y + 10, CELL_W - 20, CELL_H - 20, 20, "#ffffff");
             if (images.get(i) == null) {
                 svgRect(svg, ix, iy, IMG_SIZE, IMG_SIZE, 0, "#f1f5f9");
-                svgText(svg, ix + 160, iy + IMG_SIZE / 2, 28, "#64748b", "主图未加载");
+                svgText(svg, ix + 80, iy + IMG_SIZE / 2, 28, "#64748b", "IMAGE UNAVAILABLE");
             } else {
                 var bytes = new ByteArrayOutputStream();
                 ImageIO.write(images.get(i), "jpeg", bytes);
@@ -138,11 +138,11 @@ public class CandidateSelectionMatrixRenderer {
                         .append("\" href=\"data:image/jpeg;base64,")
                         .append(Base64.getEncoder().encodeToString(bytes.toByteArray())).append("\"/>");
             }
-            svgRect(svg, ix + 10, iy + 10, 76, 56, 14, "#0f172a");
-            svgText(svg, ix + 24, iy + 50, 36, "#ffffff", String.format("%02d", i + 1));
+            svgRect(svg, ix, y + 17, 86, 48, 10, "#0f172a");
+            svgText(svg, ix + 16, y + 53, 38, "#ffffff", String.format("%02d", i + 1));
             svgRect(svg, x + 18, iy + IMG_SIZE + 14, CELL_W - 36, ID_BAR_H, 12, "#0f172a");
-            svgText(svg, x + 34, iy + IMG_SIZE + 53, 34, "#ffffff", cell.getLabel());
-            svgText(svg, x + 26, iy + IMG_SIZE + 98, 20, "#475569", categoryLabel(cell));
+            svgText(svg, x + 34, iy + IMG_SIZE + 59, 42, "#ffffff", cell.getLabel());
+            svgText(svg, x + 26, iy + IMG_SIZE + 103, 20, "#475569", categoryLabel(cell));
         }
         Files.writeString(file, svg.append("</svg>"));
     }
@@ -176,7 +176,7 @@ public class CandidateSelectionMatrixRenderer {
         g.draw(card);
 
         int imgX = x + (CELL_W - IMG_SIZE) / 2;
-        int imgY = y + 22;
+        int imgY = y + 74;
         if (img != null) {
             g.drawImage(img, imgX, imgY, null);
         } else {
@@ -184,21 +184,21 @@ public class CandidateSelectionMatrixRenderer {
             g.fillRect(imgX, imgY, IMG_SIZE, IMG_SIZE);
             g.setColor(new Color(148, 163, 184));
             g.setFont(new Font("SansSerif", Font.BOLD, 28));
-            String tip = cell == null ? "空位" : "主图未加载";
+            String tip = "IMAGE UNAVAILABLE";
             FontMetrics fm = g.getFontMetrics();
             g.drawString(tip, imgX + (IMG_SIZE - fm.stringWidth(tip)) / 2, imgY + IMG_SIZE / 2);
         }
 
-        // Large index badge on top-left of product image (AI-readable)
+        // Place the index above the product image so it never obscures logos or details.
         String badge = String.format("%02d", index);
         g.setFont(new Font("SansSerif", Font.BOLD, 36));
         FontMetrics badgeFm = g.getFontMetrics();
         int badgePadX = 14;
-        int badgePadY = 8;
+        int badgePadY = 5;
         int badgeW = badgeFm.stringWidth(badge) + badgePadX * 2;
         int badgeH = badgeFm.getAscent() + badgePadY * 2;
-        int badgeX = imgX + 10;
-        int badgeY = imgY + 10;
+        int badgeX = imgX;
+        int badgeY = y + 17;
         RoundRectangle2D.Float badgeBg = new RoundRectangle2D.Float(badgeX, badgeY, badgeW, badgeH, 14, 14);
         g.setColor(new Color(15, 23, 42, 230));
         g.fill(badgeBg);
@@ -213,7 +213,7 @@ public class CandidateSelectionMatrixRenderer {
         g.setColor(new Color(15, 23, 42));
         g.fill(idBar);
         g.setColor(Color.WHITE);
-        g.setFont(new Font("SansSerif", Font.BOLD, 34));
+        g.setFont(new Font("SansSerif", Font.BOLD, 42));
         String label = cell == null ? "—" : (cell.getLabel() == null ? "—" : cell.getLabel());
         FontMetrics idFm = g.getFontMetrics();
         // Shrink slightly if overflow

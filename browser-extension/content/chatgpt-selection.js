@@ -1817,7 +1817,7 @@
     const id = typeof item.id === 'string' && /^(?:RG-)?\d+$/i.test(item.id.trim())
       ? Number(item.id.trim().replace(/^RG-/i, '')) : item.id
     const grade = typeof item.grade === 'string' ? item.grade.trim().toUpperCase() : ''
-    return { id, grade, note: item.note ?? null }
+    return { id, grade, note: item.note ?? null, ...(Object.hasOwn(item, "index") ? { index: item.index } : {}) }
   }
 
   const VALID_GRADES = new Set([
@@ -1847,6 +1847,19 @@
       if (missing.length) return '本组缺少 ID ' + missing.slice(0, 5).join('、') + (missing.length > 5 ? ' 等' : '')
     }
     if (need && entries.length !== need) return `回复有 ${entries.length} 条，本组需要 ${need} 条`
+    if (task?.requirePosition) {
+      if (!task.expectedIds?.length || parsed.items.some((item, i) =>
+          item.index !== i + 1 || ids[i] !== Number(task.expectedIds[i]))) {
+        return '图片序号与 RG-ID 对应关系不正确，请重新核对本组'
+      }
+      if (entries.some(item => !['QUALIFIED', 'CONDITIONAL', 'DISQUALIFIED'].includes(item.grade) ||
+          typeof item.note !== 'string' || !item.note.trim())) {
+        return '评级必须使用规定的三种状态并提供具体备注'
+      }
+      if (entries.some(item => task.missingImageIds?.includes(item.id) && item.grade !== 'CONDITIONAL')) {
+        return '主图未加载的商品必须标记待人工复核'
+      }
+    }
     const badGrade = entries.find(item => !VALID_GRADES.has(item.grade))
     if (badGrade) return `ID ${badGrade.id} 的评级无效`
     const badNote = entries.find(item => item.note !== null && (typeof item.note !== 'string' || item.note.length > 500))

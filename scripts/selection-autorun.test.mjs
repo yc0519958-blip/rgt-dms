@@ -53,6 +53,7 @@ function makeHarness() {
   let nextTab = 50
   let dmsOpen = true
   let generationFailures = 0
+  let matrixV2 = false
   let loseApplyResponse = false
   let failApply = false
   let worker
@@ -67,9 +68,9 @@ function makeHarness() {
   let session = storage()
 
   const seedMatrix = (batchId, ids, applied = false, skippedIds = [], rows = 3, cols = 6) => {
-    const cells = ids.map(id => ({ id }))
+    const cells = ids.map(id => ({ id, ...(matrixV2 && id === 18 ? { missingImage: true } : {}) }))
     const matrix = {
-      batchId, rows, cols, prompt: `Analyze ${batchId}`, applied, skippedIds,
+      batchId, rows, cols, prompt: `Analyze ${batchId}${matrixV2 ? " RGT_SELECTION_V2" : ""}`, applied, skippedIds,
       groups: [{ groupIndex: 1, cells, imageUrl: `${routes}/files/${batchId}/group-1.png` }]
     }
     matrices.set(batchId, matrix)
@@ -106,7 +107,7 @@ function makeHarness() {
     }
     if (path.startsWith(routes + '/files/')) {
       requests.png.push(path)
-      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'Content-Type': 'image/png' } })
+      return new Response(new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=", "base64")), { headers: { 'Content-Type': 'image/png' } })
     }
     if (path === routes + '/apply') {
       requests.apply.push(body)
@@ -284,6 +285,7 @@ function makeHarness() {
     startWorker, start, status, dmsMessage, selection, ratings, apply, waitRun, eventually, requests,
     dispatches, fills, missingIds, setDmsOpen, fireAlarm, alarms, addUnrelatedChat, seedMatrix,
     navigateSelectionTab(url) { tabs.get(dispatches.at(-1).id).url = url },
+    enableV2() { matrixV2 = true },
     failNextGenerations(count) { generationFailures = count },
     simulateLostApplyResponse() { loseApplyResponse = true },
     failNextApply() { failApply = true }
@@ -678,4 +680,43 @@ test('rejects a keyword plan with duplicate candidate IDs', async () => {
   const result = await harness.start([1, 2], { groups: [{ keyword: 'a', ids: [1] }, { keyword: 'b', ids: [1, 2] }] })
   assert.equal(result.ok, false)
   assert.equal(harness.requests.matrix.length, 0)
+})
+
+test('matrix contract rejects silent omissions, duplicate skips, reordered IDs and corrupt PNG', () => {
+  const source = readFileSync(new URL('selection-autorun.js', extension), 'utf8')
+  const snippet = source.slice(source.indexOf('function validateAutorunMatrix('), source.indexOf('async function generateAutorunMatrix('))
+  const sandbox = vm.createContext({})
+  vm.runInContext(snippet + '\nglobalThis.contract = { validateAutorunMatrix, validateAutorunPng }', sandbox)
+  const { validateAutorunMatrix, validateAutorunPng } = sandbox.contract
+  const matrix = { batchId: 'CS-123456789012', prompt: 'review', groups: [{ cells: [{ id: 1 }, { id: 3 }] }], skippedIds: [2] }
+  assert.deepEqual(Array.from(validateAutorunMatrix(matrix, [1,2,3])), [1,3])
+  assert.throws(() => validateAutorunMatrix({ ...matrix, skippedIds: [] }, [1,2,3]), /漏项/)
+  assert.throws(() => validateAutorunMatrix({ ...matrix, skippedIds: [1] }, [1,2,3]), /漏项/)
+  assert.throws(() => validateAutorunMatrix({ ...matrix, groups: [{ cells: [{id:3},{id:1}] }] }, [1,2,3]), /错位/)
+  assert.throws(() => validateAutorunPng(new Uint8Array([137,80,78,71]).buffer), /PNG/)
+  assert.throws(() => validateAutorunPng(new TextEncoder().encode('<html>error</html>').buffer), /PNG/)
+})
+
+test('v2 whole group is saved only after exact index, ID and missing-image validation', async () => {
+  const harness = makeHarness()
+  harness.enableV2()
+  assert.equal((await harness.start(ids(18))).ok, true)
+  const run = await waiting(harness, 0)
+  const { task } = await harness.selection('GET_TASK')
+  assert.equal(task.requirePosition, true)
+  assert.deepEqual(task.missingImageIds, [18])
+  const items = harness.ratings(run.batchId).map((item, i) => ({
+    ...item, index: i + 1,
+    grade: item.id === 18 ? 'CONDITIONAL' : 'QUALIFIED',
+    note: item.id === 18 ? '主图未加载，需核查' : '商品主体可辨'
+  }))
+  const submit = items => harness.selection('APPLY', { createdAt: task.createdAt, payload: { batchId: run.batchId, items } })
+  assert.equal((await submit(items.slice(0, 17))).ok, false)
+  assert.equal((await submit(items.map(x => x.id === 18 ? {...x, grade:'QUALIFIED'} : x))).ok, false)
+  assert.equal((await submit(items.map(x => x.id === 1 ? {...x, index:2} : x))).ok, false)
+  assert.equal(harness.requests.apply.length, 0)
+  assert.equal((await submit(items)).ok, true)
+  assert.equal(harness.requests.apply.length, 1)
+  assert.equal((await harness.status()).updated, 18)
+  assert.equal((await harness.status()).status, 'completed')
 })
