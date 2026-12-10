@@ -1,8 +1,8 @@
 const $ = (id) => document.getElementById(id)
 const DEFAULTS = {
   apiBase: 'http://localhost:8080',
-  username: 'admin',
-  password: 'admin123'
+  username: '',
+  password: ''
 }
 const DROPSHIP_DEFAULTS = {
   minPrice: 8,
@@ -45,16 +45,17 @@ async function load() {
   const stored = await chrome.storage.local.get(['apiBase', 'token', 'username', 'password', 'rgtDropshipRules'])
   $('apiBase').value = stored.apiBase || DEFAULTS.apiBase
   $('token').value = stored.token || ''
-  $('username').value = stored.username || DEFAULTS.username
-  if (stored.password) $('password').value = stored.password
-  else $('password').value = DEFAULTS.password
+  $('username').value = stored.username || ''
+  $('password').value = stored.password || ''
   fillRules(stored.rgtDropshipRules)
 
   if (stored.token) {
-    setMsg('已自动连接系统账号', true)
-  } else {
-    setMsg('正在自动连接系统账号…', true)
+    setMsg('已连接系统账号', true)
+  } else if (stored.username && stored.password) {
+    setMsg('正在连接系统账号…', true)
     await loginAndSave(true)
+  } else {
+    setMsg('请填写与 RGT 系统一致的账号密码后点击「重新连接」', false)
   }
 }
 
@@ -77,8 +78,12 @@ async function saveOnly() {
 
 async function loginAndSave(silent) {
   const apiBase = $('apiBase').value.trim().replace(/\/$/, '') || DEFAULTS.apiBase
-  const username = $('username').value.trim() || DEFAULTS.username
-  const password = $('password').value || DEFAULTS.password
+  const username = $('username').value.trim()
+  const password = $('password').value
+  if (!username || !password) {
+    setMsg('请填写用户名和密码', false)
+    return
+  }
   try {
     const resp = await fetch(`${apiBase}/api/auth/login`, {
       method: 'POST',

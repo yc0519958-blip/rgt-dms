@@ -2,8 +2,8 @@ importScripts('selection-autorun.js')
 
 const DEFAULTS = {
   apiBase: 'http://localhost:8080',
-  username: 'admin',
-  password: 'admin123'
+  username: '',
+  password: ''
 }
 
 const VARIANT_TAB_TIMEOUT_MS = 25000
@@ -802,6 +802,9 @@ async function login(apiBase, username, password) {
 async function ensureToken(force) {
   const cfg = await getConfig()
   if (!force && cfg.token) return cfg.token
+  if (!cfg.username || !cfg.password) {
+    throw new Error('请先在扩展「选项」页填写系统账号和密码')
+  }
   return login(cfg.apiBase, cfg.username, cfg.password)
 }
 

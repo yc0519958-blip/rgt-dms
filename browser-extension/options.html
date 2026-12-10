@@ -50,9 +50,9 @@
   <label>后端地址</label>
   <input id="apiBase" placeholder="http://localhost:8080" />
   <label>用户名</label>
-  <input id="username" value="admin" />
+  <input id="username" placeholder="与 RGT 系统登录账号一致" autocomplete="username" />
   <label>密码</label>
-  <input id="password" type="password" value="admin123" />
+  <input id="password" type="password" placeholder="在此填写，不会写入代码仓库" autocomplete="current-password" />
   <label>Token（登录后自动填写）</label>
   <input id="token" placeholder="JWT" />
   <h1 style="margin-top:18px;font-size:15px">铺货筛选（类目/搜索页）</h1>
@@ -77,7 +77,7 @@
   <div id="msg"></div>
   <div class="hint">
     价格区间按当前 Amazon 站点展示的本币比较（如美国 USD、英国 GBP、日本 JPY）；切换站点时请相应调整阈值。评分/评论优先读 Amazon 卡片，卖家精灵提供销量与卖家数参考。<br />
-    默认自动连接系统账号 admin / admin123，一般无需手动登录。<br />
+    首次使用请在上方填写系统账号密码并点「重新连接」；凭据仅保存在本机扩展存储。<br />
     1. 先启动 RGT 后端（8080）<br />
     2. DMS 可在 Edge；1688 图搜须在 <b>Chrome</b> 已登录 1688（MTOP 上传得 imageId 后直开结果）<br />
     3. 图搜结果页可自动抓前 3 条同款详情入库（也可点「抓取前3条」）<br />
