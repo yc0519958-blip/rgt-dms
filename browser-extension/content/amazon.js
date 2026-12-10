@@ -9,7 +9,6 @@
   const STORAGE_RULES = 'rgtDropshipRules'
   const STORAGE_JOB = 'rgtSearchJob'
   const STORAGE_BATCH_CONTEXT = 'rgtAmazonBatchContext'
-  const STORAGE_ZIP_OK = 'rgtAmazonZipOk'
   const MAX_VARIANTS = 20
   const MAX_ENRICH = 40
   const SEARCH_JOB_TTL_MS = 30 * 60 * 1000
@@ -37,8 +36,7 @@
     'www.amazon.co.jp': { site: 'JP', zip: '100-0001', pos: /日本|japan|\bjp\b|東京|tokyo|100-?0001/i, neg: /china|中国|united\s*states|\busa\b/i }
   }
 
-  let zipEnsureRunning = false
-  let zipEnsureDoneHost = ''
+  let zipEnsurePromise = null
 
   const LB_TO_KG = 0.45359237
   const OZ_TO_KG = 0.028349523125
@@ -420,6 +418,7 @@
 
   /** Scrape only the product currently shown on this page (1 item). */
   async function scrapeAmazonOne(onProgress) {
+    await ensureMarketplaceZip(onProgress)
     const pageAsin = extractAsin()
     if (!pageAsin) throw new Error('未识别到 ASIN，请打开商品详情页')
 
@@ -1948,6 +1947,7 @@
   }
 
   async function runAllVariants(btn) {
+    await ensureMarketplaceZip(status => setBtnState(btn, status, null, true))
     const asins = listVariantAsins()
     if (!asins.length) throw new Error('未识别到 ASIN')
     if (asins.length === 1) {
@@ -2110,6 +2110,7 @@
         items: [], ingestedCount, skippedCount, sellerSpriteCount, seenAsins: seen, pagesDone,
         startPage, endPage, enrichDp: doEnrich, waitSellerSprite: waitSs
       }, pageNumber))
+      await ensureMarketplaceZip(status => setBtnState(btn, status, null, true))
       // Confirm every identified card before advancing the checkpoint.
       const page = await collectCurrentSearchPage(btn, batchTask
         ? info => reportAmazonBatchProgress(batchTask, { pagesDone, currentPage: pageNumber, ...info })
@@ -2449,30 +2450,13 @@
 
   function deliveryLooksOk(cfg, glowText) {
     const glow = String(glowText || '')
-    const glowNorm = normalizeZipToken(glow)
-    const zipNorm = normalizeZipToken(cfg.zip)
-    if (zipNorm && glowNorm.includes(zipNorm)) return true
-    if (cfg.neg && cfg.neg.test(glow)) return false
-    if (cfg.pos && cfg.pos.test(glow)) return true
-    return null
-  }
-
-  async function loadZipOkMap() {
-    try {
-      const stored = await chrome.storage.local.get([STORAGE_ZIP_OK])
-      const map = stored && stored[STORAGE_ZIP_OK]
-      return map && typeof map === 'object' ? map : {}
-    } catch (_) {
-      return {}
+    if (cfg.site === 'US') {
+      return /(?:^|\D)10001(?:\D|$)/.test(glow) && !cfg.neg?.test(glow)
     }
-  }
-
-  async function rememberZipOk(host, zip) {
-    try {
-      const map = await loadZipOkMap()
-      map[host] = { zip, at: Date.now() }
-      await chrome.storage.local.set({ [STORAGE_ZIP_OK]: map })
-    } catch (_) { /* ignore */ }
+    const zipNorm = normalizeZipToken(cfg.zip)
+    if (zipNorm && normalizeZipToken(glow).includes(zipNorm)) return true
+    if (cfg.neg && cfg.neg.test(glow)) return false
+    return cfg.pos?.test(glow) || false
   }
 
   function showZipToast(message) {
@@ -2527,124 +2511,186 @@
     return true
   }
 
-  async function openGlowAddressPopover() {
-    const triggers = [
-      '#nav-global-location-popover-link',
-      '#glow-ingress-block',
-      '#nav-global-location-slot',
-      '[data-action="a-declarative"]#nav-global-location-popover-link'
-    ]
-    for (const sel of triggers) {
-      const el = qs(sel)
-      if (el) {
-        clickEl(el)
-        break
-      }
-    }
-    return waitUntil(() => {
-      return !!(
-        qs('#GLUXZipUpdateInput') ||
-        qs('#GLUXZipUpdateInput_0') ||
-        qs('input[name="glowZipCode"]') ||
-        qs('#GLUXZipInputSection input[type="text"]') ||
-        qs('.a-popover-modal #GLUXZipUpdateInput')
+  const ZIP_INPUT_SELECTOR = [
+    '#GLUXZipUpdateInput', '#GLUXZipUpdateInput_0', 'input[name="glowZipCode"]',
+    '#GLUXZipInputSection input[type="text"]', '#GLUXZipInputSection input[type="tel"]'
+  ].join(',')
+  const ZIP_BUTTON_SELECTOR = 'button,input[type="submit"],input[type="button"],a,[role="button"]'
+
+  function visibleLocationElement(el) {
+    return Boolean(el?.isConnected && el.getClientRects().length &&
+      !el.closest('[aria-hidden="true"],[hidden]') && getComputedStyle(el).visibility !== 'hidden')
+  }
+
+  function usableLocationElement(el) {
+    return visibleLocationElement(el) && !el.disabled &&
+      el.getAttribute('aria-disabled') !== 'true' && !el.closest('.a-button-disabled,[aria-disabled="true"]')
+  }
+
+  function findLocationDialog() {
+    return qsa('.a-popover-modal,[role="dialog"],.a-popover').find(root =>
+      visibleLocationElement(root) && (
+        qsa(ZIP_INPUT_SELECTOR, root).some(visibleLocationElement) ||
+        qsa('#GLUXConfirmClose,#GLUXHiddenShipToThisAddressDialog,[name="glowDoneButton"]', root).some(visibleLocationElement) ||
+        /choose your location|select your location|delivery location/i.test(textOf(root))
       )
-    }, 5000)
+    ) || null
   }
 
-  function findZipInput() {
-    return (
-      qs('#GLUXZipUpdateInput') ||
-      qs('#GLUXZipUpdateInput_0') ||
-      qs('input[name="glowZipCode"]') ||
-      qs('#GLUXZipInputSection input[type="text"]') ||
-      qs('.a-popover-modal input[type="text"]')
-    )
+  function findZipInput(root = document) {
+    return qsa(ZIP_INPUT_SELECTOR, root).find(usableLocationElement) || null
   }
 
-  function findZipApplyButton() {
-    return (
-      qs('#GLUXZipUpdate') ||
-      qs('#GLUXZipUpdate-announce') ||
-      qs('input[aria-labelledby="GLUXZipUpdate-announce"]') ||
-      qs('#GLUXZipInputSection input[type="submit"]') ||
-      qs('#GLUXZipInputSection .a-button-input') ||
-      qs('.a-popover-modal #GLUXZipUpdate')
-    )
-  }
-
-  function findZipConfirmButton() {
-    return (
-      qs('#GLUXConfirmClose') ||
-      qs('button[name="glowDoneButton"]') ||
-      qs('#GLUXHiddenShipToThisAddressDialog .a-button-input') ||
-      qs('.a-popover-footer .a-button-primary input') ||
-      qs('#GLUXConfirmClose-announce')
-    )
-  }
-
-  async function applyMarketplaceZip(cfg) {
-    const opened = await openGlowAddressPopover()
-    if (!opened) return false
-    await sleep(300)
-    const input = findZipInput()
-    if (!input) return false
-    setInputValue(input, cfg.zip)
-    await sleep(150)
-    const apply = findZipApplyButton()
-    if (apply) clickEl(apply)
-    else {
-      try {
-        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }))
-      } catch (_) { /* ignore */ }
-    }
-    await sleep(600)
-    const confirm = findZipConfirmButton()
-    if (confirm) clickEl(confirm)
-    await sleep(500)
-    const glow = readGlowDeliveryText()
-    const ok = deliveryLooksOk(cfg, glow)
-    return ok === true || normalizeZipToken(glow).includes(normalizeZipToken(cfg.zip))
-  }
-
-  async function ensureMarketplaceZip() {
-    if (!(isProductPage() || isSearchPage())) return
-    const cfg = marketplaceZipConfig()
-    if (!cfg) return
-    const host = cfg.host
-    if (zipEnsureRunning) return
-    if (zipEnsureDoneHost === host) return
-
-    const glow = readGlowDeliveryText()
-    const look = deliveryLooksOk(cfg, glow)
-    if (look === true) {
-      zipEnsureDoneHost = host
-      await rememberZipOk(host, cfg.zip)
-      return
-    }
-
-    const map = await loadZipOkMap()
-    const remembered = map[host]
-    if (remembered && normalizeZipToken(remembered.zip) === normalizeZipToken(cfg.zip) && look !== false) {
-      // Previously applied and no strong mismatch signal — skip quietly.
-      zipEnsureDoneHost = host
-      return
-    }
-
-    if (look === false || !remembered) {
-      zipEnsureRunning = true
-      try {
-        const applied = await applyMarketplaceZip(cfg)
-        if (applied) {
-          await rememberZipOk(host, cfg.zip)
-          zipEnsureDoneHost = host
-          showZipToast('已切换送达邮编')
-        }
-      } catch (_) {
-        /* silent */
-      } finally {
-        zipEnsureRunning = false
+  function findLocationButton(root, selectors, label) {
+    if (!root) return null
+    for (const selector of selectors) {
+      for (const match of qsa(selector, root)) {
+        // Amazon's styled buttons often have an outer span and an inner native input.
+        const button = match.matches(ZIP_BUTTON_SELECTOR)
+          ? match : qsa(ZIP_BUTTON_SELECTOR, match).find(usableLocationElement)
+        if (usableLocationElement(button)) return button
       }
+    }
+    return qsa(ZIP_BUTTON_SELECTOR, root).find(button =>
+      usableLocationElement(button) &&
+      label.test((button.value || button.getAttribute('aria-label') || textOf(button)).trim())
+    ) || null
+  }
+
+  function findZipApplyButton(root) {
+    return findLocationButton(root, [
+      '#GLUXZipUpdate input', '#GLUXZipUpdate button', '#GLUXZipUpdate',
+      'input[aria-labelledby="GLUXZipUpdate-announce"]', '#GLUXZipInputSection input[type="submit"]',
+      '#GLUXZipInputSection .a-button-input'
+    ], /^(apply|anwenden|appliquer|applica|aplicar|適用)$/i)
+  }
+
+  function findZipConfirmButton(root) {
+    return findLocationButton(root, [
+      '#GLUXConfirmClose', '[name="glowDoneButton"]',
+      '#GLUXHiddenShipToThisAddressDialog .a-button-input'
+    ], /^(done|continue|confirm|fertig|weiter|terminé|continuer|fine|continua|hecho|continuar|完了|続行)$/i)
+  }
+
+  function readZipError(root) {
+    if (!root) return ''
+    return qsa('#GLUXZipError,#GLUXZipUpdateInputError,.a-alert-error,[role="alert"]', root)
+      .filter(visibleLocationElement).map(textOf).find(Boolean) || ''
+  }
+
+  async function openGlowAddressPopover() {
+    if (findLocationDialog()) return true
+    const trigger = await waitUntil(() => [
+      '#nav-global-location-popover-link', '#glow-ingress-block', '#nav-global-location-slot'
+    ].some(selector => usableLocationElement(qs(selector))), 8000)
+    if (!trigger) return false
+    const link = [
+      '#nav-global-location-popover-link', '#glow-ingress-block', '#nav-global-location-slot'
+    ].map(selector => qs(selector)).find(usableLocationElement)
+    if (!clickEl(link)) return false
+    return waitUntil(() => Boolean(findLocationDialog()), 10000)
+  }
+
+  async function applyMarketplaceZip(cfg, onProgress) {
+    const verified = () => deliveryLooksOk(cfg, readGlowDeliveryText())
+    if (verified() && !findLocationDialog()) return true
+    onProgress?.(`正在设置送达邮编 ${cfg.zip}…`)
+    if (!await openGlowAddressPopover()) throw new Error('未找到配送地址弹窗')
+
+    const ready = await waitUntil(() => {
+      const root = findLocationDialog()
+      return Boolean(root && (findZipInput(root) || findZipConfirmButton(root)))
+    }, 8000)
+    if (!ready) throw new Error('配送地址弹窗未加载完成')
+
+    let root = findLocationDialog()
+    // A confirmation step may already be open after a previous Apply.
+    const input = findZipInput(root)
+    if (input && !verified()) {
+      input.focus()
+      setInputValue(input, cfg.zip)
+      input.blur()
+      const applyReady = await waitUntil(() => Boolean(findZipApplyButton(findLocationDialog())), 5000)
+      if (!applyReady) throw new Error('邮编 Apply 按钮不可用')
+      root = findLocationDialog()
+      const oldConfirm = findZipConfirmButton(root)
+      if (!clickEl(findZipApplyButton(root))) throw new Error('无法点击邮编 Apply')
+      onProgress?.(`等待邮编 ${cfg.zip} 生效…`)
+
+      const submittedAt = Date.now()
+      const accepted = await waitUntil(() => {
+        const dialog = findLocationDialog()
+        if (isAmazonCaptchaPage() || readZipError(dialog) || verified()) return true
+        if (!dialog) return false
+        const confirm = findZipConfirmButton(dialog)
+        // Some versions replace the form with Continue, others keep the original Done.
+        if (confirm && (confirm !== oldConfirm || !findZipInput(dialog))) return true
+        const busy = qsa('[aria-busy="true"],.a-spinner', dialog).some(visibleLocationElement)
+        return Boolean(confirm && !busy && Date.now() - submittedAt >= 2500)
+      }, 12000)
+      if (isAmazonCaptchaPage()) throw new Error('配送地址设置遇到人机验证')
+      const error = readZipError(findLocationDialog())
+      if (error) throw new Error(`邮编设置失败：${error}`)
+      if (!accepted) throw new Error('点击 Apply 后未收到配送地址确认')
+    }
+
+    // There can be a second confirmation popover; only click visible action buttons.
+    for (let step = 0; step < 2; step++) {
+      root = findLocationDialog()
+      if (!root) break
+      const confirm = findZipConfirmButton(root)
+      if (!confirm) break
+      if (!clickEl(confirm)) throw new Error('无法点击配送地址确认按钮')
+      await waitUntil(() => {
+        const dialog = findLocationDialog()
+        return !dialog || findZipConfirmButton(dialog) !== confirm || isAmazonCaptchaPage()
+      }, 6000)
+    }
+
+    const applied = await waitUntil(() => verified() && !findLocationDialog(), 12000)
+    if (!applied) throw new Error(`页面未确认目标邮编 ${cfg.zip}，当前送达位置：${readGlowDeliveryText() || '未读取到'}`)
+    // Allow Amazon to refresh pricing/results after the location header changes.
+    await sleep(600)
+    if (!verified() || findLocationDialog()) throw new Error('配送地址尚未稳定')
+    return true
+  }
+
+  async function ensureMarketplaceZip(onProgress) {
+    const cfg = marketplaceZipConfig()
+    if (!cfg || !(isProductPage() || isSearchPage())) return
+    // Pre-opened keyword tabs must not compete to change the shared delivery address.
+    if (zipEnsurePromise) return zipEnsurePromise
+    const verified = () => deliveryLooksOk(cfg, readGlowDeliveryText()) && !findLocationDialog()
+    if (verified()) return
+    zipEnsurePromise = (async () => {
+      if (document.hidden) {
+        const ready = await waitUntil(() => !document.hidden || verified(), 15000)
+        if (verified()) return
+        if (!ready) {
+          throw new Error(`请切回 Amazon 标签页完成邮编 ${cfg.zip} 设置后重试`)
+        }
+      }
+      let error
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await applyMarketplaceZip(cfg, onProgress)
+          showZipToast(`已切换送达邮编 ${cfg.zip}`)
+          return
+        } catch (err) {
+          error = err
+          if (isAmazonCaptchaPage()) break
+          if (attempt === 0) {
+            onProgress?.('配送地址未确认，正在重试…')
+            await sleep(800)
+          }
+        }
+      }
+      throw new Error(`无法确认送达邮编 ${cfg.zip}：${error?.message || '设置失败'}`)
+    })()
+    try {
+      return await zipEnsurePromise
+    } finally {
+      zipEnsurePromise = null
     }
   }
 
@@ -2682,7 +2728,6 @@
       return
     }
     restoreAmazonBatchContext()
-    ensureMarketplaceZip().catch(() => {})
     const existing = document.getElementById(WRAP_ID)
     const wantMode = product ? 'product' : 'search'
     if (existing) {

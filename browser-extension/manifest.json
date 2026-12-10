@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RGT 商品抓取",
-  "version": "1.7.23",
+  "version": "1.7.24",
   "description": "亚马逊类目页铺货筛选、详情及 1688 抓取、ChatGPT 候选矩阵自动选品",
   "permissions": ["storage", "activeTab", "tabs", "scripting", "alarms", "downloads", "clipboardWrite", "clipboardRead"],
   "web_accessible_resources": [
