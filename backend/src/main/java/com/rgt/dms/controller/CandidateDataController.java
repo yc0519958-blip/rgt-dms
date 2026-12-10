@@ -32,20 +32,22 @@ public class CandidateDataController {
             @RequestParam(required = false) String q,
             @RequestParam(required = false) SelectionGrade grade,
             @RequestParam(defaultValue = "false") boolean withImage,
+            @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String visualGroup,
             @RequestParam(defaultValue = "false") boolean onlyGrouped,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size
     ) {
         return ApiResponse.ok(candidateItemService.search(
-                platform, q, grade, withImage, visualGroup, onlyGrouped, page, size));
+                platform, q, grade, withImage, visualGroup, onlyGrouped, keyword, page, size));
     }
 
     @GetMapping("/selection/ids")
     public ApiResponse<List<Long>> selectionIds(@RequestParam(required = false) Platform platform,
                                                 @RequestParam(required = false) String q,
+                                                @RequestParam(required = false) String keyword,
                                                 @RequestParam(defaultValue = "PENDING") SelectionGrade grade) {
-        return ApiResponse.ok(candidateItemService.selectionIds(platform, q, grade));
+        return ApiResponse.ok(candidateItemService.selectionIds(platform, q, grade, keyword));
     }
 
     @PostMapping("/visual-groups/analyze")

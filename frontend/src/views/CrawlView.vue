@@ -74,6 +74,8 @@
 
       <el-button type="primary" class="collect-btn" :loading="collecting" @click="runCollect">采集</el-button>
       <el-button v-if="form.platform === 'AMAZON' && form.mode === 'keyword'" @click="amazonBatchDialogVisible = true">批量关键词</el-button>
+      <el-button v-if="form.platform === 'AMAZON' && form.mode === 'keyword' && form.query.trim()"
+        link type="primary" @click="viewKeywordCandidates(form.query)">查看同词商品</el-button>
       <el-button circle :loading="loading || resultsLoading" @click="refreshAll" title="刷新">↻</el-button>
       <el-button circle @click="goClean" title="打开标准化清洗">洗</el-button>
 
@@ -159,7 +161,7 @@
         effect="plain"
         size="small"
         :title="task.error || task.keyword"
-      >{{ task.keyword }} · {{ amazonBatchTaskLabel(task.status) }}<template v-if="task.currentPage"> · 第 {{ task.currentPage }} 页</template><template v-if="task.pagesDone"> · 已采 {{ task.pagesDone }} 页</template><template v-if="task.pageAdded != null && task.status === 'RUNNING'"> · 本页+{{ task.pageAdded }}</template><template v-if="task.ingestedCount"> · 已同步 {{ task.ingestedCount }} 条</template><template v-if="task.skippedCount"> · 跳过 {{ task.skippedCount }} 条</template><template v-if="task.sellerSpriteCount != null">（卖家精灵完整 {{ task.sellerSpriteCount }} 条）</template></el-tag>
+      >{{ task.keyword }} · {{ amazonBatchTaskLabel(task.status) }}<template v-if="task.currentPage"> · 第 {{ task.currentPage }} 页</template><template v-if="task.pagesDone"> · 已采 {{ task.pagesDone }} 页</template><template v-if="task.pageAdded != null && task.status === 'RUNNING'"> · 本页+{{ task.pageAdded }}</template><template v-if="task.ingestedCount"> · 已同步 {{ task.ingestedCount }} 条</template><template v-if="task.skippedCount"> · 已有商品 {{ task.skippedCount }} 条</template><template v-if="task.sellerSpriteCount != null">（卖家精灵完整 {{ task.sellerSpriteCount }} 条）</template></el-tag>
     </div>
 
     <el-dialog v-model="amazonBatchDialogVisible" title="批量搜索关键词" width="min(640px, calc(100vw - 32px))" destroy-on-close>
@@ -385,7 +387,12 @@
       </div>
       <pre class="log">{{ currentJob?.logText || '暂无日志' }}</pre>
       <el-table :data="jobItems" size="small" style="margin-top:12px">
-        <el-table-column prop="target" label="目标" />
+        <el-table-column label="目标">
+          <template #default="{ row }">
+            <el-button v-if="row.keyword" link type="primary" @click="viewKeywordCandidates(row.keyword)">{{ row.keyword }}</el-button>
+            <span v-else>{{ row.target }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag :type="jobStatusType(row.status)" effect="plain" size="small">
@@ -810,15 +817,15 @@ const amazonBatchProgressText = computed(() => {
   if (amazonBatchStatusError.value) return amazonBatchStatusError.value
   const tasks = amazonBatch.value?.tasks || []
   if (amazonBatch.value?.status === 'PAUSED') {
-    return '已暂停：不会打开新搜索页。点「继续」从剩余关键词接着采；已有 ASIN 会自动跳过。'
+    return '已暂停：不会打开新搜索页。点「继续」从剩余关键词接着采；已有 ASIN 会保留本次搜索词。'
   }
   const active = tasks.find(task => task.status === 'RUNNING')
-  if (active) return `当前关键词：${active.keyword}。新 ASIN 同步到候选，已有 ASIN 自动跳过。`
+  if (active) return `当前关键词：${active.keyword}。新 ASIN 同步到候选，已有 ASIN 只追加搜索词。`
   const next = tasks.find(task => ['LOADING', 'READY', 'QUEUED', 'PAUSED'].includes(task.status))
   if (next && !amazonBatchIsTerminal.value) return `下一个关键词：${next.keyword}。`
   const failed = tasks.find(task => (task.status === 'FAILED' || task.status === 'CANCELLED') && task.error)
   return failed ? `${failed.keyword}：${failed.error}`
-    : amazonBatchIsTerminal.value ? '采集结果已同步到候选数据（重复 ASIN 已跳过）。' : '搜索页正在加载。'
+    : amazonBatchIsTerminal.value ? '采集结果已同步到候选数据（重复 ASIN 保留搜索词）。' : '搜索页正在加载。'
 })
 
 const KEYWORD_BUSY_STATUSES = new Set(['PENDING', 'CLAIMED', 'RUNNING'])
@@ -905,7 +912,7 @@ const amazonAutoJobDescription = computed(() => {
     : `第 ${job.startPage} 页至末页`
   if (job.status === 'PENDING') return `${job.site || 'US'} · ${range}。请保持 Chrome 扩展已登录，扩展会自动开搜。`
   if (job.status === 'CLAIMED' || job.status === 'RUNNING') {
-    return `${job.site || 'US'} · ${range}。扩展正在搜索；已有 ASIN 会跳过，可用暂停/继续/停止控制。`
+    return `${job.site || 'US'} · ${range}。扩展正在搜索；已有 ASIN 只追加搜索词，可用暂停/继续/停止控制。`
   }
   if (job.status === 'PAUSED') {
     return `${job.site || 'US'} · ${range}。已暂停，点下方「继续」恢复。`
@@ -1860,6 +1867,10 @@ function startDetailPoll(jobId) {
   }, POLL_INTERVAL_MS)
 }
 
+function viewKeywordCandidates(keyword) {
+  router.push({ path: '/candidate-data', query: { platform: 'AMAZON', keyword: keyword.trim() } })
+}
+
 async function showJobLog(row) {
   if (row?.rowKind === 'keyword-batch') {
     clearDetailPoll()
@@ -1873,7 +1884,8 @@ async function showJobLog(row) {
       failedItems: row.failedItems ?? 0,
       logText: row.logText || row.errorMessage || `关键词自动任务 #${row.id}`
     }
-    jobItems.value = (row.keywords || []).slice(0, 50).map((keyword) => ({
+    jobItems.value = (row.keywords || []).map((keyword) => ({
+      keyword,
       target: keyword,
       status: row.status === 'COMPLETED' ? 'SUCCESS' : (row.status === 'FAILED' ? 'FAILED' : 'PENDING'),
       message: row.errorMessage || ''

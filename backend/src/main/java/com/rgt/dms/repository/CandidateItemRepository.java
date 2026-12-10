@@ -18,6 +18,7 @@ import java.util.Optional;
 
 public interface CandidateItemRepository extends JpaRepository<CandidateItem, Long> {
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<CandidateItem> findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(Platform platform, String site, String referenceAsin);
 
     @Query("""
@@ -30,6 +31,12 @@ public interface CandidateItemRepository extends JpaRepository<CandidateItem, Lo
                                             @Param("site") String site,
                                             @Param("asins") Collection<String> asins);
 
+    @Query("""
+            select c.id from CandidateItem c where c.platform = :platform and c.id > :afterId
+              and c.sourceDataJson is not null and c.searchKeywords is empty order by c.id
+            """)
+    List<Long> keywordBackfillIds(Platform platform, long afterId, Pageable pageable);
+
     String FILTERS = """
             FROM CandidateItem c
             WHERE (:platform IS NULL OR c.platform = :platform)
@@ -38,6 +45,8 @@ public interface CandidateItemRepository extends JpaRepository<CandidateItem, Lo
               AND (:withImage = false OR (c.mainImageUrl IS NOT NULL AND TRIM(c.mainImageUrl) <> ''))
               AND (:visualGroup IS NULL OR c.visualGroup = :visualGroup)
               AND (:onlyGrouped = false OR (c.visualGroup IS NOT NULL AND TRIM(c.visualGroup) <> ''))
+              AND (:keyword IS NULL OR EXISTS (SELECT k FROM CandidateItem s JOIN s.searchKeywords k
+                   WHERE s.id = c.id AND LOWER(k) = :keyword))
               AND (:pattern IS NULL OR c.id = :id
                    OR LOWER(c.di) LIKE :pattern ESCAPE '!'
                    OR LOWER(c.title) LIKE :pattern ESCAPE '!'
@@ -61,6 +70,7 @@ public interface CandidateItemRepository extends JpaRepository<CandidateItem, Lo
                                @Param("pendingIncludesNull") boolean pendingIncludesNull,
                                @Param("withImage") boolean withImage,
                                @Param("visualGroup") String visualGroup,
+                               @Param("keyword") String keyword,
                                @Param("onlyGrouped") boolean onlyGrouped,
                                Pageable pageable);
 
@@ -72,6 +82,7 @@ public interface CandidateItemRepository extends JpaRepository<CandidateItem, Lo
                          @Param("pendingIncludesNull") boolean pendingIncludesNull,
                          @Param("withImage") boolean withImage,
                          @Param("visualGroup") String visualGroup,
+                               @Param("keyword") String keyword,
                          @Param("onlyGrouped") boolean onlyGrouped);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

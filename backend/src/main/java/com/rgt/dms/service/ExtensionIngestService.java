@@ -67,10 +67,9 @@ public class ExtensionIngestService {
         String pid = req.getPlatformProductId().trim();
         if (req.getPlatform() == Platform.AMAZON) {
             Map<String, Object> attrs = req.getAttrs() == null ? Map.of() : req.getAttrs();
-            Object siteAttr = attrs.get("site");
-            String site = siteAttr == null ? null : String.valueOf(siteAttr);
-            var existing = candidateItemService.findAmazonBySiteAndAsin(site, pid);
+            var existing = candidateItemService.findAmazonCandidate(req);
             if (existing.isPresent()) {
+                existing.get().addSearchKeyword(CandidateItemService.keywordFrom(attrs));
                 Map<String, Object> summary = new LinkedHashMap<>();
                 summary.put("platform", Platform.AMAZON);
                 summary.put("platformProductId", pid.trim().toUpperCase());

@@ -59,39 +59,43 @@ public class CandidateItemService {
     }
 
     public PageResult<CandidateItem> search(Platform platform, String q, SelectionGrade grade, int page, int size) {
-        return search(platform, q, grade, false, null, false, page, size);
+        return search(platform, q, grade, false, null, false, null, page, size);
     }
 
     public PageResult<CandidateItem> search(Platform platform, String q, SelectionGrade grade,
                                             boolean withImage, int page, int size) {
-        return search(platform, q, grade, withImage, null, false, page, size);
+        return search(platform, q, grade, withImage, null, false, null, page, size);
     }
 
     public PageResult<CandidateItem> search(Platform platform, String q, SelectionGrade grade,
-                                            boolean withImage, String visualGroup, boolean onlyGrouped,
+                                            boolean withImage, String visualGroup, boolean onlyGrouped, String keyword,
                                             int page, int size) {
         var pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
-        return PageResult.from(find(platform, q, grade, withImage, visualGroup, onlyGrouped, pageable));
+        return PageResult.from(find(platform, q, grade, withImage, visualGroup, onlyGrouped, keyword, pageable));
     }
 
     public PageResult<CandidateItem> search(Platform platform, String q, int page, int size) {
-        return search(platform, q, null, false, null, false, page, size);
+        return search(platform, q, null, false, null, false, null, page, size);
     }
 
-    public List<Long> selectionIds(Platform platform, String q, SelectionGrade grade) {
+    public List<Long> selectionIds(Platform platform, String q, SelectionGrade grade, String keyword) {
         return candidateItemRepository.searchIds(platform, searchPattern(q), searchId(q), grade,
-                grade == SelectionGrade.PENDING, true, null, false);
+                grade == SelectionGrade.PENDING, true, null, normalizedKeyword(keyword), false);
     }
 
     List<CandidateItem> withImages(Platform platform, String q, int limit) {
-        return find(platform, q, null, true, null, false, PageRequest.of(0, limit)).getContent();
+        return find(platform, q, null, true, null, false, null, PageRequest.of(0, limit)).getContent();
     }
 
     private Page<CandidateItem> find(
             Platform platform, String q, SelectionGrade grade, boolean withImage,
-            String visualGroup, boolean onlyGrouped, PageRequest pageable) {
+            String visualGroup, boolean onlyGrouped, String keyword, PageRequest pageable) {
         return candidateItemRepository.search(platform, searchPattern(q), searchId(q), grade,
-                grade == SelectionGrade.PENDING, withImage, blankToNull(visualGroup), onlyGrouped, pageable);
+                grade == SelectionGrade.PENDING, withImage, blankToNull(visualGroup), normalizedKeyword(keyword), onlyGrouped, pageable);
+    }
+
+    private static String normalizedKeyword(String value) {
+        return value == null || value.isBlank() ? null : value.trim().toLowerCase(Locale.ROOT);
     }
 
     private static String searchPattern(String q) {
@@ -499,6 +503,7 @@ public class CandidateItemService {
             attrs.put("amazonCategoryPath", categoryPath);
         }
         attrs.put("source", "candidate-qualified");
+        if (!item.getSearchKeywords().isEmpty()) attrs.put("searchKeywords", item.getSearchKeywords());
         attrs.put("fromCandidate", true);
         attrs.put("candidateId", item.getId());
 
@@ -654,21 +659,21 @@ public class CandidateItemService {
         item.setProductDirection(blankToNull(req.getProductDirection()));
     }
 
-    @Transactional(readOnly = true)
-    public Optional<CandidateItem> findAmazonBySiteAndAsin(String site, String asin) {
-        String normalizedAsin = blankToNull(asin);
-        if (normalizedAsin == null) return Optional.empty();
-        normalizedAsin = normalizedAsin.trim().toUpperCase(Locale.ROOT);
-        String normalizedSite = site == null || site.isBlank()
-                ? null
-                : AmazonMarketplaces.normalizeSite(site);
-        Optional<CandidateItem> hit = normalizedSite == null
-                ? Optional.empty()
-                : candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(
-                        Platform.AMAZON, normalizedSite, normalizedAsin);
-        if (hit.isPresent()) return hit;
+    private static String amazonSite(ExtensionIngestRequest request) {
+        Map<String, Object> attrs = request.getAttrs() == null ? Map.of() : request.getAttrs();
+        String site = blankToNull(asString(attrs.get("site")));
+        if (site != null) return AmazonMarketplaces.normalizeSite(site);
+        String searchUrl = blankToNull(asString(attrs.get("searchUrl")));
+        return AmazonMarketplaces.siteFromHostOrUrl(searchUrl != null ? searchUrl : request.getProductUrl());
+    }
+
+    @Transactional
+    public Optional<CandidateItem> findAmazonCandidate(ExtensionIngestRequest request) {
+        String asin = request.getPlatformProductId().trim().toUpperCase(Locale.ROOT);
         return candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(
-                Platform.AMAZON, null, normalizedAsin);
+                        Platform.AMAZON, amazonSite(request), asin)
+                .or(() -> candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(
+                        Platform.AMAZON, null, asin));
     }
 
     @Transactional(readOnly = true)
@@ -720,15 +725,7 @@ public class CandidateItemService {
         String mainImage = images.isEmpty() ? null : images.get(0);
         Map<String, Object> attrs = req.getAttrs() == null ? Map.of() : req.getAttrs();
 
-        String rawSite = blankToNull(asString(attrs.get("site")));
-        final String site;
-        if (rawSite == null) {
-            String searchUrl = blankToNull(asString(attrs.get("searchUrl")));
-            String productUrl = blankToNull(req.getProductUrl());
-            site = AmazonMarketplaces.siteFromHostOrUrl(searchUrl != null ? searchUrl : productUrl);
-        } else {
-            site = AmazonMarketplaces.normalizeSite(rawSite);
-        }
+        String site = amazonSite(req);
 
         String category = categoryFrom(req.getCategoryPath(), attrs);
         String brand = blankToNull(asString(attrs.get("brand")));
@@ -741,11 +738,8 @@ public class CandidateItemService {
             linkUrl = AmazonMarketplaces.productUrlPrefix(site) + asin;
         }
 
-        CandidateItem item = candidateItemRepository
-                .findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(Platform.AMAZON, site, asin)
-                .or(() -> candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(
-                        Platform.AMAZON, null, asin))
-                .orElseGet(CandidateItem::new);
+        CandidateItem item = findAmazonCandidate(req).orElseGet(CandidateItem::new);
+        item.addSearchKeyword(keywordFrom(attrs));
         boolean isNew = item.getId() == null;
         if (backfill && !isNew) {
             if (blankToNull(item.getSourceDataJson()) == null) {
@@ -776,6 +770,32 @@ public class CandidateItemService {
             item.setSelectionGrade(SelectionGrade.PENDING);
         }
         return candidateItemRepository.save(item);
+    }
+
+    static String keywordFrom(Map<?, ?> attrs) {
+        if (attrs.get("keyword") instanceof String term && !term.isBlank()) return term;
+        if (!(attrs.get("searchUrl") instanceof String url)) return null;
+        try {
+            var uri = java.net.URI.create(url);
+            if (uri.getRawQuery() == null) return null;
+            for (String part : uri.getRawQuery().split("&")) {
+                if (part.startsWith("k=")) return java.net.URLDecoder.decode(part.substring(2), java.nio.charset.StandardCharsets.UTF_8);
+            }
+        } catch (IllegalArgumentException ignored) {
+            // A malformed legacy URL has no reliable keyword.
+        }
+        return null;
+    }
+
+    @Transactional
+    public long backfillKeywordPage(long afterId) {
+        List<Long> ids = candidateItemRepository.keywordBackfillIds(Platform.AMAZON, afterId, PageRequest.of(0, 100));
+        if (ids.isEmpty()) return 0;
+        for (CandidateItem item : candidateItemRepository.lockByIds(ids)) {
+            Object attrs = readSourceSnapshot(item.getSourceDataJson()).get("attrs");
+            if (attrs instanceof Map<?, ?> fields) item.addSearchKeyword(keywordFrom(fields));
+        }
+        return ids.get(ids.size() - 1);
     }
 
     private String buildAmazonSourceData(ExtensionIngestRequest req, String asin, String site, String title,
