@@ -1,6 +1,6 @@
 (function () {
   const PANEL_ID = 'rgt-selection-panel'
-  const PANEL_VERSION = '1.7.14'
+  const PANEL_VERSION = '1.7.15'
   const STATUS_STUCK_MS = 45000
   const LOG_LIMIT = 300
   const PROGRESS_HEARTBEAT_MS = 25000
@@ -13,7 +13,8 @@
   let running = false
   let activeTask = null
   let lastSubmission = null
-  let preparedTaskKey = ''
+  const PREPARED_DRAFT_KEY = 'rgt_selection_prepared_draft'
+  let preparedDraft = null
   let fillScheduled = false
   let selectionPaused = false
   let statusPhase = ''
@@ -749,17 +750,17 @@
 
   function listAttachmentChips() {
     const root = composerRoot()
-    return [
-      ...root.querySelectorAll(
-        '[data-testid*="file"], [data-testid*="upload"], [class*="attachment"], [class*="Upload"], [class*="upload"], button, [role="button"]'
-      )
-    ].filter((el) => {
-        if (isInConversationThread(el)) return false
-        const label = buttonLabel(el)
-      const aria = (el.getAttribute('aria-label') || '').toLowerCase()
-      return /remove|删除|移除|remove file|移除文件|attachment|file chip|uploaded|upload/i.test(
-        `${label} ${aria}`
-      )
+    // Count actual attachment removal controls, not generic Upload/Add file buttons
+    // or nested wrappers (which previously counted the same attachment multiple times).
+    return [...root.querySelectorAll('button, [role="button"]')].filter(el => {
+      if (isInConversationThread(el) || el.closest('[hidden], [aria-hidden="true"], [inert]')) return false
+      const rect = el.getBoundingClientRect()
+      if (rect.width < 4 || rect.height < 4) return false
+      const label = buttonLabel(el)
+      if (/add|upload|attach files|添加|上传|添加附件/.test(label) && !/remove|删除|移除/.test(label)) return false
+      return /remove.{0,30}(file|attachment|image|upload)|(?:file|attachment|image).{0,30}remove|移除.{0,12}(文件|附件|图片)|删除.{0,12}(文件|附件|图片)/.test(label) ||
+        (/\bremove\b|移除|删除/.test(label) &&
+          !!el.closest('[data-testid*="file"], [data-testid*="upload"], [class*="attachment"], [class*="thumbnail"]'))
     })
   }
 
@@ -842,79 +843,13 @@
     return imgs.length >= need && previewLayoutOk(imgs) && !hasUploadSpinner()
   }
 
-  async function clickOneAttachmentRemove() {
-    const root = composerRoot()
-    if (!root) return false
-    const removeBtns = [...root.querySelectorAll('button, [role="button"]')].filter((el) => {
-      if (isInConversationThread(el)) return false
-      const aria = (el.getAttribute('aria-label') || '').toLowerCase()
-      const label = buttonLabel(el)
-      return /remove|删除|移除|remove file|移除文件/.test(`${label} ${aria}`)
-    })
-    if (!removeBtns.length) return false
-    removeBtns[0].click()
-    await sleep(200)
-    return true
-  }
-
   function attachmentsEmpty() {
-    return listPreviewImages().length === 0 && listAttachmentChips().length === 0
-  }
-
-  /** 多挂的矩阵图裁到 need 张，顺带压掉多余 chip */
-  async function trimPreviewImagesTo(need) {
-    const want = Math.max(0, Number(need) || 0)
-    for (let i = 0; i < 20; i++) {
-      const imgs = listPreviewImages().length
-      const chips = listAttachmentChips().length
-      if (imgs <= want && chips <= Math.max(want, imgs)) return imgs <= want
-      pushLog('warn', '挂图', `预览过多 img=${imgs} chip=${chips}→${want}，正在移除多余附件`)
-      if (!(await clickOneAttachmentRemove())) break
-    }
-    return listPreviewImages().length <= want
-  }
-
-  async function clearComposerDraft() {
-    for (let round = 0; round < 20; round++) {
-      if (attachmentsEmpty()) break
-      if (!(await clickOneAttachmentRemove())) {
-        // 点不到 remove 时稍等再判，避免 chip 动画未就绪
-        await sleep(250)
-        if (attachmentsEmpty()) break
-        if (!(await clickOneAttachmentRemove())) break
-      }
-    }
-    if (!attachmentsEmpty()) {
-      pushLog('warn', '挂图', `清空附件未彻底 ${diagnoseAttach()}`)
-    }
-    const composer = findComposer()
-    if (!composer) return attachmentsEmpty()
-    composer.focus()
-    if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
-      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(composer), 'value')?.set
-      if (setter) setter.call(composer, '')
-      else composer.value = ''
-      composer.dispatchEvent(new Event('input', { bubbles: true }))
-    } else {
-      const sel = window.getSelection()
-      const range = document.createRange()
-      range.selectNodeContents(composer)
-      sel.removeAllRanges()
-      sel.addRange(range)
-      if (!document.execCommand('delete', false)) {
-        composer.textContent = ''
-        composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContent' }))
-      }
-    }
-    await sleep(200)
-    return attachmentsEmpty()
+    return listPreviewImages().length === 0 && listAttachmentChips().length === 0 && !hasUploadSpinner()
   }
 
   async function previewReady(need) {
     const want = Math.max(1, Number(need) || 1)
-    if (listPreviewImages().length > want || listAttachmentChips().length > want) {
-      await trimPreviewImagesTo(want)
-    }
+    if (listAttachmentChips().length > want) return false
     const imgs = listPreviewImages()
     if (imgs.length !== want) return false
     if (hasUploadSpinner()) return false
@@ -935,11 +870,7 @@
         last = msg
       }
       if (listPreviewImages().length > need || listAttachmentChips().length > need) {
-        await trimPreviewImagesTo(need)
-        stableSig = ''
-        stableHits = 0
-        await sleep(150)
-        continue
+        return false
       }
       const imgs = listPreviewImages()
       if (imgs.length >= need && !hasUploadSpinner() && previewLayoutOk(imgs.slice(0, need))) {
@@ -951,7 +882,6 @@
           stableHits = 1
         }
         if (stableHits >= 3 && (await decodePreviewImages(target))) {
-          if (listPreviewImages().length > need) await trimPreviewImagesTo(need)
           pushLog('info', '挂图', `预览已显示并稳定 ${diagnoseAttach()}`)
           return listPreviewImages().length === need
         }
@@ -961,7 +891,6 @@
       }
       await sleep(150)
     }
-    if (listPreviewImages().length > need) await trimPreviewImagesTo(need)
     const ok = await previewReady(need)
     if (!ok) pushLog('warn', '挂图', `等待预览超时 ${diagnoseAttach()}`)
     return ok
@@ -973,9 +902,7 @@
 
   async function isSendVisuallyReady(imageCount) {
     const need = Math.max(1, Number(imageCount) || 1)
-    if (listPreviewImages().length > need || listAttachmentChips().length > need) {
-      await trimPreviewImagesTo(need)
-    }
+    if (listAttachmentChips().length > need) return false
     if (!findSendOrRunButton(false) || hasUploadSpinner()) return false
     const imgs = listPreviewImages()
     if (imgs.length !== need || !previewLayoutOk(imgs)) return false
@@ -984,16 +911,12 @@
 
   async function waitSendEnabled(timeoutMs, imageCount) {
     const need = Math.max(1, Number(imageCount) || 1)
-    await trimPreviewImagesTo(need)
     const deadline = Date.now() + (timeoutMs || 30000)
     let last = ''
     let readyAt = null
     while (Date.now() < deadline) {
       if (detectBlockers()) return false
-      if (listPreviewImages().length > need || listAttachmentChips().length > need) {
-        await trimPreviewImagesTo(need)
-        readyAt = null
-      }
+      if (listPreviewImages().length > need || listAttachmentChips().length > need) return false
       const ok = await isSendVisuallyReady(need)
       const msg = ok
         ? `发送钮就绪，确认中… ${diagnoseAttach()}`
@@ -1016,7 +939,6 @@
         await sleep(200)
       }
     }
-    await trimPreviewImagesTo(need)
     const lastChance = (await isSendVisuallyReady(need)) && !detectBlockers()
     if (lastChance) {
       pushLog('info', '发送', `超时末次仍就绪，短顿后继续发送 ${diagnoseAttach()}`)
@@ -1115,123 +1037,90 @@
     return false
   }
 
-  /**
-   * 互斥挂图：每种 method 单独试；chip/img 出现后只等预览；失败先清空再试下一种。
-   * @returns {{ count: number, method: string }}
-   */
+  /** Only try another upload mechanism when the previous one produced no attachment signal. */
   async function pasteImages(composer, images) {
-    if (!images || !images.length) return { count: 0, method: 'none' }
-    const methods = ['drop', 'file', 'paste']
     let pasted = 0
     let method = 'none'
     for (const img of images) {
       const blob = dataUrlToBlob(img.dataUrl)
-      if (!blob) continue
+      if (!blob || composerText() || listPreviewImages().length !== pasted ||
+          listAttachmentChips().length > pasted || hasUploadSpinner()) break
       const file = new File([blob], img.name || 'matrix.png', { type: img.mime || 'image/png' })
-      const before = listPreviewImages().length
-      const need = before + 1
+      const need = pasted + 1
       let got = false
-
-      setStatus('正在上传矩阵图…', true, '挂图')
-
-      if (listPreviewImages().length >= need) {
-        if (await waitPreviewReady(need, 30000)) {
-          pasted++
-          method = method === 'none' ? 'reuse' : method
-          continue
-        }
-        await clearComposerDraft()
-      }
-
-      for (const m of methods) {
+      for (const m of ['drop', 'file', 'paste']) {
         const live = findComposer() || composer
-        if (!live) break
-        // 每种 method 开始前必须干净，禁止叠 chip
-        if (!attachmentsEmpty()) {
-          pushLog('info', '挂图', `试 ${m} 前清空 ${diagnoseAttach()}`)
-          await clearComposerDraft()
-          await sleep(250)
-        }
-        live.focus()
-        const chipsBefore = listAttachmentChips().length
-        const imgsBefore = listPreviewImages().length
+        if (!live || composerText() || listPreviewImages().length !== pasted ||
+            listAttachmentChips().length > pasted || hasUploadSpinner()) break
+        const beforeChips = listAttachmentChips().length
         const applied = await applyAttachMethod(live, file, m)
         if (!applied) continue
-        await sleep(300)
-        const signaled =
-          listPreviewImages().length > imgsBefore ||
-          listAttachmentChips().length > chipsBefore ||
-          hasUploadSpinner()
-        // chip/信号已出现：最多等 30s 出缩略图，绝不立刻换 method 再丢一张
-        const waitMs = signaled ? 30000 : 5000
-        pushLog('info', '挂图', `已触发 ${m}，等待预览… ${diagnoseAttach()}`)
-        if (await waitPreviewReady(need, waitMs)) {
+        // Even when an upload has not yet rendered, wait before trying another mechanism.
+        const deadline = Date.now() + 5000
+        let signaled = false
+        do {
+          signaled = listPreviewImages().length > pasted ||
+            listAttachmentChips().length > beforeChips || hasUploadSpinner()
+          if (signaled || composerText()) break
+          await sleep(150)
+        } while (Date.now() < deadline)
+        if (composerText()) break
+        if (!signaled) continue
+        if (await waitPreviewReady(need, 38000)) {
           pasted++
           method = m
           got = true
-          break
         }
-        // 仍有 chip 无 img：再宽限 8s，避免缩略图稍慢就被清空
-        const chipOnly =
-          listAttachmentChips().length >= need && listPreviewImages().length < need
-        if (chipOnly) {
-          pushLog('info', '挂图', `${m} 仍仅 chip，再宽限 8s… ${diagnoseAttach()}`)
-          if (await waitPreviewReady(need, 8000)) {
-            pasted++
-            method = m
-            got = true
-            break
-          }
-        }
-        pushLog('warn', '挂图', `${m} 未出预览，清空后换方式 ${diagnoseAttach()}`)
-        await clearComposerDraft()
-        await sleep(300)
+        // Never delete or replace an attachment which may still be uploading.
+        break
       }
-
       if (!got) break
     }
     return { count: pasted, method }
   }
 
+  function draftSnapshot() {
+    const imgs = listPreviewImages()
+    return {
+      text: composerText(),
+      previews: imgs.map(img => img.currentSrc || img.src || ''),
+      chips: listAttachmentChips().length
+    }
+  }
+
+  function rememberPreparedDraft(task) {
+    const snapshot = draftSnapshot()
+    if (!snapshot.text || snapshot.previews.some(src => !src)) return false
+    preparedDraft = { key: taskKey(task), url: location.href, ...snapshot }
+    try { sessionStorage.setItem(PREPARED_DRAFT_KEY, JSON.stringify(preparedDraft)) } catch (_) {}
+    return true
+  }
+
+  function matchesPreparedDraft(task) {
+    let marker = preparedDraft
+    if (!marker) {
+      try { marker = JSON.parse(sessionStorage.getItem(PREPARED_DRAFT_KEY) || 'null') } catch (_) {}
+    }
+    if (!marker || marker.key !== taskKey(task) || marker.url !== location.href) return false
+    const snapshot = draftSnapshot()
+    const expected = String(task.prompt || '').replace(/\s+/g, ' ').trim()
+    const need = task.images?.length || 0
+    return !!expected && need > 0 && snapshot.text === expected && marker.text === expected &&
+      snapshot.previews.length === need && snapshot.chips <= need &&
+      snapshot.chips === marker.chips && snapshot.previews.every((src, i) => !!src && src === marker.previews?.[i])
+  }
+
   async function attachMatrixImages(task, images) {
     reportProgress(task, 'uploading', '正在上传矩阵图')
-    let attachedOk = false
-    let lastMethod = 'none'
-    const need = images.length
-    for (let round = 1; round <= 3; round++) {
-      const liveComposer = findComposer()
-      if (!liveComposer) break
-      // 每轮无条件清空，避免残留 chip/img 叠图
-      pushLog('info', '挂图', `第 ${round}/3 轮前清空 ${diagnoseAttach()}`)
-      await clearComposerDraft()
-        await sleep(300)
-      const composer = findComposer() || liveComposer
-      composer.focus()
-      pushLog('info', '挂图', `第 ${round}/3 轮上传 need=${need} ${diagnoseAttach()}`)
-      const attachment = await pasteImages(composer, images)
-      lastMethod = attachment.method || lastMethod
-      const present =
-        attachment.count === need &&
-        listPreviewImages().length === need &&
-        (await waitPreviewReady(need, 8000))
-      if (present) {
-        attachedOk = true
-        pushLog('info', '挂图', `成功 method=${lastMethod} ${diagnoseAttach()}`)
-        break
-      }
-      pushLog(
-        'warn',
-        '挂图',
-        `第 ${round}/3 轮未就绪 count=${attachment.count}/${need} method=${attachment.method} ${diagnoseAttach()}`
-      )
-      if (round < 3) await sleep(1000)
-    }
-    if (!attachedOk) return false
-    // 出图后短顿再写提示词，避免附件尚未完全落稳
-    pushLog('info', '挂图', `预览就绪，短顿后写入提示词 ${diagnoseAttach()}`)
-    await sleep(1000)
-    await insertPrompt(findComposer(), task.prompt)
-    return true
+    const composer = findComposer()
+    if (!composer || composerText(composer) || !attachmentsEmpty()) return false
+    const attachment = await pasteImages(composer, images)
+    if (attachment.count !== images.length || !(await waitPreviewReady(images.length, 8000))) return false
+    const live = findComposer()
+    if (!live || composerText(live) || listPreviewImages().length !== images.length) return false
+    await insertPrompt(live, task.prompt)
+    if (composerText() !== String(task.prompt || '').replace(/\s+/g, ' ').trim()) return false
+    return rememberPreparedDraft(task)
   }
 
   function sleep(ms) {
@@ -1239,7 +1128,7 @@
   }
 
   function composerText(composer = findComposer()) {
-    return String(composer?.value ?? composer?.innerText ?? '').replace(/\s+/g, ' ').trim()
+    return String(composer?.value ?? composer?.innerText ?? '').replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim()
   }
 
   function hasSubmittedPrompt(task) {
@@ -1459,40 +1348,22 @@
         reportSelectionFailure(task, '本组缺少矩阵图，暂时无法发送')
         return
       }
-      if (preparedTaskKey !== key) {
-        if (composerText(composer) || listPreviewImages().length || listAttachmentChips().length) {
-          reportSelectionFailure(task, 'ChatGPT 输入框已有草稿，请先清空后继续')
+      if (!matchesPreparedDraft(task)) {
+        if (composerText(composer) || !attachmentsEmpty()) {
+          pushLog('warn', '就绪', `未确认归属的草稿 text=${composerText(composer).length} ${diagnoseAttach()}`)
+          reportSelectionFailure(task, 'ChatGPT 输入框有未确认归属的文字或附件，已保留。请确认后清空或使用空白对话继续')
           return
         }
-        const attachedOk = await attachMatrixImages(task, images)
-        if (!attachedOk) {
-          // 就地暂停，不 recover 刷新（避免空刷 + 丢页面）
-          reportSelectionFailure(task, '矩阵图未上传成功，请检查 ChatGPT 后继续')
+        if (!(await attachMatrixImages(task, images))) {
+          reportSelectionFailure(task, '矩阵图或提示词未完整准备，请检查当前输入框；未自动删除任何附件')
           return
         }
-        preparedTaskKey = key
+      } else {
+        pushLog('info', '就绪', '已识别本批次准备完成的草稿，直接续跑发送检查')
       }
 
       reportProgress(task, 'sending', '确认提示词和矩阵附件')
-      let canSend = await waitSendEnabled(35000, images.length)
-      if (!canSend && (await isSendVisuallyReady(images.length)) && !detectBlockers()) {
-        pushLog('info', '发送', `末次视觉就绪，继续发送 ${diagnoseAttach()}`)
-        canSend = true
-      }
-      if (!canSend) {
-        pushLog('warn', '发送', `发送未就绪，清空草稿后重挂一轮 ${diagnoseAttach()}`)
-        preparedTaskKey = ''
-        await clearComposerDraft()
-      await sleep(400)
-        const reattached = await attachMatrixImages(task, images)
-        if (!reattached) {
-          reportSelectionFailure(task, detectBlockers() || '矩阵图未上传成功，请检查 ChatGPT 后继续')
-          return
-        }
-        preparedTaskKey = key
-        canSend = await waitSendEnabled(20000, images.length)
-        if (!canSend && (await isSendVisuallyReady(images.length)) && !detectBlockers()) canSend = true
-      }
+      const canSend = await waitSendEnabled(35000, images.length)
       if (!canSend) {
         reportSelectionFailure(task, detectBlockers() || 'ChatGPT 发送按钮未就绪，当前矩阵仍保留在输入框')
         return
@@ -1502,10 +1373,7 @@
       const blocker = detectBlockers()
       const button = findSendOrRunButton(false)
       const promptReady = composerText() === task.prompt.replace(/\s+/g, ' ').trim()
-      if (listPreviewImages().length > images.length || listAttachmentChips().length > images.length) {
-        await trimPreviewImagesTo(images.length)
-      }
-      if (blocker || !button || !promptReady || !(await previewReady(images.length))) {
+      if (blocker || !button || !promptReady || !matchesPreparedDraft(task) || !(await previewReady(images.length))) {
         reportSelectionFailure(task, blocker || '矩阵图或提示词未完整进入输入框，请检查后继续')
         return
       }
@@ -1522,7 +1390,13 @@
       }
       recordSubmission(task, 'attempted')
       submitted = true
-      button.click()
+      const liveButton = findSendOrRunButton(false)
+      if (selectionPaused || !liveButton || detectBlockers() || hasSubmittedPrompt(task) || !matchesPreparedDraft(task) ||
+          !attachmentPresent(images.length)) {
+        reportSelectionFailure(task, '发送许可取得后输入框发生变化，已停止发送，请检查本组状态', true)
+        return
+      }
+      liveButton.click()
       reportSubmitted(task, true)
       setStatus('已请求发送，正在检测 ChatGPT 是否收到本组', true, '等回复')
       await waitReplyAndApply(task)
