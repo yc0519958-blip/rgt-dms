@@ -1,16 +1,35 @@
 <template>
-  <div class="page-card">
-    <div class="page-head">
-      <h2 class="page-title">平台采集</h2>
-      <div class="stats-inline">
-        <el-tag type="warning" effect="plain" size="small">待清洗 RAW {{ stats.rawPending || 0 }}</el-tag>
-        <el-tag type="primary" effect="plain" size="small">Amazon 候选 {{ amazonCandidateTotal }}</el-tag>
-        <el-tag type="info" effect="plain" size="small">任务 {{ jobsTableRows.length }}</el-tag>
-        <el-tag type="success" effect="plain" size="small">RAW结果 {{ resultTotal }}</el-tag>
+  <div class="page-card collection-workbench">
+    <header class="page-head">
+      <div>
+        <div class="eyebrow">商品研究 / COLLECTION</div>
+        <h2 class="page-title">平台采集</h2>
+        <p class="page-subtitle">管理搜索关键词、商品采集与任务进度。</p>
+      </div>
+      <div class="head-actions">
+        <el-button :loading="loading || resultsLoading" @click="refreshAll">刷新数据</el-button>
+        <el-button @click="goClean">标准化清洗</el-button>
+      </div>
+    </header>
+    <div class="overview-grid">
+      <button type="button" class="overview-card" @click="activeTab = 'results'">
+        <span>待清洗 RAW</span><strong>{{ stats.rawPending || 0 }}</strong><small>打开清洗队列 →</small>
+      </button>
+      <button type="button" class="overview-card" @click="router.push({ path: '/candidate-data', query: { platform: 'AMAZON' } })">
+        <span>Amazon 候选商品</span><strong>{{ amazonCandidateTotal }}</strong><small>查看候选数据 →</small>
+      </button>
+      <button type="button" class="overview-card" @click="activeTab = 'jobs'">
+        <span>采集任务</span><strong>{{ jobsTableRows.length }}</strong><small>查看任务记录 →</small>
+      </button>
+      <div class="overview-card mode-overview">
+        <span>当前采集配置</span><strong class="mode-value">{{ form.platform === 'AMAZON' ? (waitSellerSprite ? '精准模式' : '快速模式') : '平台采集' }}</strong>
+        <small>{{ form.platform === 'AMAZON' ? (waitSellerSprite ? '含卖家精灵数据' : '仅平台原生数据') : '按平台配置运行' }}</small>
       </div>
     </div>
 
-    <div class="collect-bar">
+    <section class="collect-bar">
+      <div class="section-heading"><div><h3>新建采集</h3><p>选择平台与搜索范围，按关键词或链接采集。</p></div></div>
+      <div class="collect-input-row">
       <el-select
         v-model="form.platform"
         class="platform-select"
@@ -76,10 +95,10 @@
       <el-button v-if="form.platform === 'AMAZON' && form.mode === 'keyword'" @click="amazonBatchDialogVisible = true">批量关键词</el-button>
       <el-button v-if="form.platform === 'AMAZON' && form.mode === 'keyword' && form.query.trim()"
         link type="primary" @click="viewKeywordCandidates(form.query)">查看同词商品</el-button>
-      <el-button circle :loading="loading || resultsLoading" @click="refreshAll" title="刷新">↻</el-button>
-      <el-button circle @click="goClean" title="打开标准化清洗">洗</el-button>
+      </div>
 
       <div v-if="form.platform === 'AMAZON'" class="amazon-page-settings">
+        <div class="page-range-row">
         <span class="amazon-page-settings-title">搜索页范围</span>
         <span class="amazon-page-settings-label">从</span>
         <el-input-number
@@ -103,13 +122,18 @@
         />
         <span class="amazon-page-settings-label">页</span>
         <span class="amazon-page-settings-hint">结束页填 0 自动抓到末页</span>
-        <el-checkbox
-          v-model="waitSellerSprite"
-          class="amazon-wait-ss-check"
-          @change="saveWaitSellerSprite"
-        >等待卖家精灵</el-checkbox>
+        </div>
+        <div class="mode-choice" role="group" aria-label="采集模式">
+          <button type="button" :aria-pressed="!waitSellerSprite" :class="{ selected: !waitSellerSprite }" @click="waitSellerSprite = false; saveWaitSellerSprite()">
+            <strong>快速采集</strong><small>原生商品 · 无强制滚动</small>
+          </button>
+          <button type="button" :aria-pressed="waitSellerSprite" :class="{ selected: waitSellerSprite }" @click="waitSellerSprite = true; saveWaitSellerSprite()">
+            <strong>精准采集</strong><small>等待卖家精灵核心参数</small>
+          </button>
+        </div>
+        <p class="settings-note">已有 ASIN 不重复入库，保留关键词关联。遇到安全验证时暂停并保留进度。</p>
       </div>
-    </div>
+    </section>
 
     <el-alert
       v-if="amazonAutoJob"
@@ -139,7 +163,7 @@
         @click="controlAmazonKeywordBatch('PAUSE')"
       >暂停</el-button>
       <el-button
-        v-if="amazonBatch.status === 'PAUSED'"
+        v-if="amazonBatch.status === 'PAUSED' && !amazonBatch.verificationTaskId"
         type="primary"
         size="small"
         :loading="amazonBatchControlBusy"
@@ -153,19 +177,24 @@
         @click="controlAmazonKeywordBatch('STOP')"
       >停止</el-button>
     </div>
-    <div v-if="amazonBatch" class="amazon-batch-tasks">
-      <el-tag
-        v-for="task in amazonBatch.tasks"
-        :key="task.taskId"
-        :type="amazonBatchTaskType(task.status)"
-        effect="plain"
-        size="small"
-        :title="task.error || task.keyword"
-      >{{ task.keyword }} · {{ amazonBatchTaskLabel(task.status) }}<template v-if="task.currentPage"> · 第 {{ task.currentPage }} 页</template><template v-if="task.pagesDone"> · 已采 {{ task.pagesDone }} 页</template><template v-if="task.pageAdded != null && task.status === 'RUNNING'"> · 本页+{{ task.pageAdded }}</template><template v-if="task.ingestedCount"> · 已同步 {{ task.ingestedCount }} 条</template><template v-if="task.skippedCount"> · 已有商品 {{ task.skippedCount }} 条</template><template v-if="task.sellerSpriteCount != null">（卖家精灵完整 {{ task.sellerSpriteCount }} 条）</template></el-tag>
-    </div>
+    <section v-if="amazonBatch" class="batch-workbench">
+      <div class="section-heading"><div><h3>批量任务进度</h3><p>按关键词查看页码、入库结果及异常。</p></div><strong>{{ amazonBatchCompleted }}/{{ amazonBatch.tasks.length }} 已完成</strong></div>
+      <el-progress :percentage="amazonBatchPercent" :stroke-width="8" :format="value => value + '% 已处理'" />
+      <el-table :data="amazonBatch.tasks" size="small" row-key="taskId" max-height="340" empty-text="暂无关键词">
+        <el-table-column prop="keyword" label="关键词" min-width="170" show-overflow-tooltip />
+        <el-table-column label="状态" width="125"><template #default="{ row }"><el-tag :type="amazonBatchTaskType(row.status)" effect="plain" size="small">{{ row.error?.includes('人机验证') && row.status === 'PAUSED' ? '等待验证' : amazonBatchTaskLabel(row.status) }}</el-tag></template></el-table-column>
+        <el-table-column label="当前页" width="90"><template #default="{ row }">{{ row.currentPage || '—' }}</template></el-table-column>
+        <el-table-column label="已采页" width="90"><template #default="{ row }">{{ row.pagesDone ?? 0 }}</template></el-table-column>
+        <el-table-column label="新增" width="90"><template #default="{ row }">{{ row.ingestedCount ?? 0 }}</template></el-table-column>
+        <el-table-column label="已有" width="90"><template #default="{ row }">{{ row.skippedCount ?? 0 }}</template></el-table-column>
+        <el-table-column v-if="amazonBatch.waitSellerSprite !== false" label="精灵完整" width="100"><template #default="{ row }">{{ row.sellerSpriteCount ?? '—' }}</template></el-table-column>
+        <el-table-column label="异常信息" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ row.error || '—' }}</template></el-table-column>
+        <el-table-column label="结果" width="90"><template #default="{ row }"><el-button link type="primary" @click="viewKeywordCandidates(row.keyword)">候选</el-button></template></el-table-column>
+      </el-table>
+    </section>
 
     <el-dialog v-model="amazonBatchDialogVisible" title="批量搜索关键词" width="min(640px, calc(100vw - 32px))" destroy-on-close>
-      <p class="amazon-batch-help">每行一个关键词，最多 100 个。扩展最多预开 10 个搜索页，逐个切到前台采集。{{ waitSellerSprite ? '已勾选等待卖家精灵。' : '未勾选等待卖家精灵，将直接抓取 Amazon 原生字段。' }}</p>
+      <p class="amazon-batch-help">每行一个关键词，最多 100 个。扩展管理搜索页并逐个执行采集任务。{{ waitSellerSprite ? '已勾选等待卖家精灵。' : '未勾选等待卖家精灵，将直接抓取 Amazon 原生字段。' }}</p>
       <p class="amazon-batch-count">{{ form.site || 'US' }} · 第 {{ normalizeAmazonPageRange().startPage }} 页至{{ normalizeAmazonPageRange().endPage ? '第 ' + normalizeAmazonPageRange().endPage + ' 页' : '末页' }} · {{ waitSellerSprite ? '等待卖家精灵' : '跳过卖家精灵' }}</p>
       <el-input
         v-model="amazonBatchKeywords"
@@ -253,36 +282,18 @@
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
-          <el-table-column prop="color" label="颜色" width="100" show-overflow-tooltip />
-          <el-table-column prop="size" label="尺寸" width="120" show-overflow-tooltip />
-          <el-table-column label="重量" width="100">
-            <template #default="{ row }">
-              <span v-if="row.weight != null">{{ formatWeight(row.weight, row.weightUnit) }}</span>
-              <span v-else class="muted">—</span>
-            </template>
-          </el-table-column>
           <el-table-column label="平台价格" width="120">
             <template #default="{ row }">
               <span v-if="row.price != null">{{ formatPlatformPrice(row.price, row.currency) }}</span>
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
-          <el-table-column label="图数" width="70">
-            <template #default="{ row }">
-              {{ row.imageCount != null ? row.imageCount : 0 }}
-            </template>
-          </el-table-column>
-          <el-table-column label="链接" width="70">
-            <template #default="{ row }">
-              <a v-if="row.productUrl" :href="row.productUrl" target="_blank" rel="noopener" class="link">打开</a>
-              <span v-else class="muted">—</span>
-            </template>
-          </el-table-column>
           <el-table-column label="状态" width="130">
             <template #default="{ row }">
-              <el-tag :type="productStatusType(row.status)" effect="plain" size="small">
+              <el-tag :type="productStatusType(row.status)" effect="plain" size="small" :title="row.errorMessage || productStatusLabel(row.status)">
                 {{ productStatusLabel(row.status) }}
               </el-tag>
+              <div v-if="row.errorMessage" class="raw-error" :title="row.errorMessage">{{ row.errorMessage }}</div>
             </template>
           </el-table-column>
           <el-table-column label="来源任务" width="100">
@@ -291,10 +302,11 @@
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
-          <el-table-column prop="errorMessage" label="错误" min-width="120" show-overflow-tooltip />
-          <el-table-column label="操作" width="160" fixed="right">
+
+          <el-table-column label="操作" width="176" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" @click="openRawDetail(row.id)">详情</el-button>
+              <a v-if="row.productUrl" :href="row.productUrl" target="_blank" rel="noopener noreferrer" class="link">原页</a>
               <el-button link type="success" @click="goClean">清洗</el-button>
             </template>
           </el-table-column>
@@ -792,6 +804,11 @@ const amazonBatchKeywordList = computed(() => {
 })
 const amazonBatchIsTerminal = computed(() => ['COMPLETED', 'FAILED'].includes(amazonBatch.value?.status))
 const amazonBatchControlBusy = ref(false)
+const amazonBatchCompleted = computed(() => (amazonBatch.value?.tasks || []).filter(t => t.status === 'COMPLETED').length)
+const amazonBatchPercent = computed(() => {
+  const tasks = amazonBatch.value?.tasks || []
+  return tasks.length ? Math.round(tasks.filter(t => ['COMPLETED', 'FAILED', 'CANCELLED'].includes(t.status)).length / tasks.length * 100) : 0
+})
 const amazonBatchStatusType = computed(() => {
   if (amazonBatch.value?.status === 'PAUSED') return 'warning'
   if (amazonBatchIsTerminal.value) {
@@ -817,7 +834,7 @@ const amazonBatchProgressText = computed(() => {
   if (amazonBatchStatusError.value) return amazonBatchStatusError.value
   const tasks = amazonBatch.value?.tasks || []
   if (amazonBatch.value?.status === 'PAUSED') {
-    return '已暂停：不会打开新搜索页。点「继续」从剩余关键词接着采；已有 ASIN 会保留本次搜索词。'
+    return amazonBatch.value.verificationTaskId ? '检测到平台安全验证，请在亚马逊页面人工完成验证；返回原搜索页后自动恢复。' : '已暂停：不会打开新搜索页。点击继续恢复任务，已有 ASIN 保留搜索词。'
   }
   const active = tasks.find(task => task.status === 'RUNNING')
   if (active) return `当前关键词：${active.keyword}。新 ASIN 同步到候选，已有 ASIN 只追加搜索词。`
@@ -2261,4 +2278,44 @@ onBeforeUnmount(() => {
     min-width: 100%;
   }
 }
+/* Collection workspace: compact neutral surfaces with a restrained brand accent. */
+.collection-workbench { --work-accent: #b42338; --work-border: #e4e8ee; }
+.collection-workbench .page-head { margin-bottom: 20px; }
+.collection-workbench .page-title { font-size: 26px; color: #15243b; letter-spacing: -.5px; }
+.eyebrow { color: #64748b; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; margin-bottom: 6px; }
+.page-subtitle, .section-heading p { color: #64748b; font-size: 13px; margin: 5px 0 0; }
+.head-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.head-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.overview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.overview-card { display: flex; flex-direction: column; gap: 7px; text-align: left; padding: 16px 18px; border: 1px solid var(--work-border); border-radius: 12px; background: #fff; color: #334155; min-width: 0; }
+button.overview-card { cursor: pointer; font: inherit; }
+button.overview-card:hover, button.overview-card:focus-visible { border-color: var(--work-accent); outline: none; }
+.overview-card span { font-size: 12px; font-weight: 600; }
+.overview-card strong { font-size: 30px; letter-spacing: -1px; color: #15243b; font-variant-numeric: tabular-nums; }
+.overview-card small { font-size: 11px; color: #64748b; }
+.overview-card .mode-value { font-size: 23px; letter-spacing: 0; }
+.mode-overview { background: #f8fafc; }
+.collection-workbench .collect-bar { display: block; background: #fff; border: 1px solid var(--work-border); padding: 18px; border-radius: 14px; }
+.section-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom: 14px; }
+.section-heading h3 { font-size: 16px; font-weight: 650; margin: 0; color: #15243b; }
+.section-heading > strong { font-size: 13px; color: #475569; }
+.collect-input-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.collect-input-row :deep(.el-button + .el-button) { margin-left: 0; }
+.collection-workbench .amazon-page-settings { margin-top: 16px; padding-top: 16px; border-color: var(--work-border); gap: 14px; }
+.page-range-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.mode-choice { display: flex; flex-wrap: wrap; gap: 8px; }
+.mode-choice button { cursor:pointer; text-align:left; padding: 10px 14px; border: 1px solid var(--work-border); background:#fff; border-radius:9px; color:#334155; min-width: 145px; }
+.mode-choice button.selected { border-color: var(--work-accent); background:#fff6f7; }
+.mode-choice button:focus-visible { outline:2px solid var(--work-accent); outline-offset:2px; }
+.mode-choice strong, .mode-choice small { display:block; }
+.mode-choice small { font-size:11px; color:#64748b; margin-top:4px; }
+.settings-note { width:100%; margin:0; color:#64748b; line-height:1.6; }
+.batch-workbench { border:1px solid var(--work-border); background:#fff; border-radius:14px; padding:16px; margin-bottom:16px; }
+.batch-workbench :deep(.el-progress) { margin-bottom:12px; }
+.raw-error { font-size:11px; color:#b42338; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:4px; }
+.collection-workbench :deep(.el-table th.el-table__cell) { background: #f7f9fc; color:#475569; font-weight:600; }
+.collection-workbench :deep(.el-table td.el-table__cell) { padding: 10px 0; }
+.collection-workbench :deep(.el-tabs__item) { font-weight:600; }
+@media(max-width: 900px) { .overview-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .collection-workbench .page-head { align-items:flex-start; flex-wrap:wrap; } }
+@media(max-width: 480px) { .overview-card { padding:12px; } .overview-card strong { font-size:24px; } .collection-workbench .collect-bar { padding:12px; } .mode-choice button { min-width:0; flex:1; } }
 </style>
