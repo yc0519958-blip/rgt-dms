@@ -676,6 +676,24 @@ public class CandidateItemService {
                         Platform.AMAZON, null, asin));
     }
 
+    @Transactional
+    public List<String> recordSearchHits(String site, Collection<String> asins, String keyword) {
+        if (site == null || site.isBlank()) throw new IllegalArgumentException("缺少 Amazon 站点");
+        String market = AmazonMarketplaces.normalizeSite(site);
+        List<String> matched = new ArrayList<>();
+        // Lock matches in a consistent order across overlapping page requests.
+        for (String asin : existingAmazonAsins(market, asins).stream().distinct().sorted().toList()) {
+            candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(Platform.AMAZON, market, asin)
+                    .or(() -> candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(
+                            Platform.AMAZON, null, asin))
+                    .ifPresent(item -> {
+                        item.addSearchKeyword(keyword);
+                        matched.add(asin);
+                    });
+        }
+        return matched;
+    }
+
     @Transactional(readOnly = true)
     public List<String> existingAmazonAsins(String site, Collection<String> asins) {
         if (asins == null || asins.isEmpty()) return List.of();

@@ -1110,12 +1110,12 @@
     return withSellerSpriteStatus(collected, status, message)
   }
 
-  function parseSearchCards(spriteByAsin) {
+  function parseSearchCards(spriteByAsin, cards) {
     const categoryPath = extractSearchCategoryPath()
     const searchKeyword = extractSearchKeyword()
     const seen = new Set()
     const items = []
-    searchResultNodes().forEach((card) => {
+    cards.forEach((card) => {
       const asin = (card.getAttribute('data-asin') || '').trim().toUpperCase()
       if (!asin || seen.has(asin)) return
       seen.add(asin)
@@ -1410,136 +1410,112 @@
       await waitUntil(() => isAmazonCaptchaPage() || searchResultNodes().length > 0, 8000)
     }
     if (isAmazonCaptchaPage()) throw new Error('请先完成人机验证后点抓取')
-    if (!searchResultNodes().length) return []
+    if (!searchResultNodes().length) throw new Error('未读取到搜索结果，本页未完成')
 
     const waitSs = shouldWaitSellerSprite(options && options.waitSellerSprite)
-    if (!waitSs) {
-      onProgress('快速采集（跳过卖家精灵）…')
-      // One short scroll pass to load Amazon lazy cards, without waiting for SellerSprite.
-      const originalScrollFast = window.scrollY
-      try {
-        if (pageCanScrollDown() && !document.hidden) {
-          window.scrollTo({ top: 0, behavior: 'instant' })
-          await sleep(200)
-          for (let i = 0; i < 4 && pageCanScrollDown(); i++) {
-            scrollSellerSpriteViewport()
-            await sleep(280)
+    const site = marketplaceZipConfig()?.site
+    const keyword = extractSearchKeyword()
+    const searchUrl = location.href
+    const originalScroll = window.scrollY
+    const discovered = new Map()
+    const pending = new Map()
+    const products = new Map()
+    const sprite = new Map()
+    const skipped = new Set()
+    let lastChange = Date.now()
+    let bottomSince = 0
+    let previousHeight = 0
+    let lastProgress = 0
+    let spriteWaitMs = 0
+    const deadline = Date.now() + 180000
+    try {
+      window.scrollTo({ top: 0, behavior: 'instant' })
+      while (Date.now() < deadline) {
+        if (isAmazonCaptchaPage()) throw new Error('出现人机验证，本页未完成')
+        if (currentSearchPageNumber() !== expectedPage || !sameAmazonSearchIntent(location.href, searchUrl)) {
+          throw new Error('页码或关键词已变化，本页未完成')
+        }
+        if (document.hidden) {
+          onProgress('请切回搜索页继续扫描')
+          bottomSince = 0
+          await sleep(500)
+          continue
+        }
+        const unknown = []
+        for (const card of searchResultNodes()) {
+          const asin = card.getAttribute('data-asin').trim().toUpperCase()
+          if (!discovered.has(asin)) {
+            lastChange = Date.now()
+            if (!options.seen.has(asin)) unknown.push(asin)
+            else skipped.add(asin)
+          }
+          discovered.set(asin, card)
+        }
+        for (const ids of chunk(unknown, 100)) {
+          const reply = await chrome.runtime.sendMessage({
+            type: 'RGT_CANDIDATE_ASINS_EXISTS',
+            payload: { platform: 'AMAZON', site, keyword, asins: ids, recordSearchHit: true }
+          })
+          if (!reply?.ok || !reply.data?.hitsRecorded || !Array.isArray(reply.data.existing)) {
+            throw new Error(reply?.error || '后端未确认 ASIN 查重和关键词关联，本页未完成')
+          }
+          const existing = new Set(reply.data.existing)
+          for (const asin of ids) {
+            if (existing.has(asin)) skipped.add(asin)
+            else pending.set(asin, Date.now())
           }
         }
-      } finally {
-        if (!isAmazonCaptchaPage()) {
-          window.scrollTo({ top: originalScrollFast, behavior: 'instant' })
-        }
-      }
-      return parseSearchCards(null).map((item) => ({
-        ...item,
-        attrs: withSellerSpriteStatus(item.attrs, 'skipped', '未启用等待卖家精灵')
-      }))
-    }
-
-    const originalScroll = window.scrollY
-    const searchUrl = location.href
-    const deadline = Date.now() + SS_SEARCH_LIMIT_MS
-    const spriteByAsin = new Map()
-    let nextScrollAt = Date.now() + SS_SCROLL_DWELL_MS
-    let bottomReachedAt = null
-    let lastChangeAt = Date.now()
-    let panelFound = false
-    let login = false
-    let moved = false
-    let lastBatchProgressAt = 0
-    try {
-      while (true) {
-        if (isAmazonCaptchaPage()) throw new Error('请先完成人机验证后点抓取')
-        if (!sameAmazonSearchIntent(location.href, searchUrl)) throw new Error('搜索页面已变化，请重新抓取')
-        const now = Date.now()
-        const cards = searchResultNodes()
-        const asins = new Set()
-        let hasLoginPrompt = false
-        for (const card of cards) {
-          const asin = card.getAttribute('data-asin').trim().toUpperCase()
-          asins.add(asin)
-          const root = findSellerSpriteRoot(card)
-          if (!root) continue
-          panelFound = true
-          const attrs = parseSellerSpriteRoot(root)
-          if (!attrs) {
-            hasLoginPrompt ||= sellerSpriteLoginPrompt(root)
+        const height = document.scrollingElement.scrollHeight
+        const bottom = !pageCanScrollDown()
+        if (!bottom || previousHeight !== height) bottomSince = 0
+        previousHeight = height
+        if (bottom && !bottomSince) bottomSince = Date.now()
+        const settled = bottom && Date.now() - Math.max(bottomSince, lastChange) >= 2000
+        const ready = []
+        let waiting = false
+        for (const [asin, since] of pending) {
+          const card = discovered.get(asin)
+          const rect = card.getBoundingClientRect()
+          if (!settled && card.isConnected && (rect.bottom < 0 || rect.top > window.innerHeight)) {
+            pending.set(asin, Date.now())
             continue
           }
-          const previous = spriteByAsin.get(asin)
-          const merged = mergeSellerSpriteFields(previous, attrs)
-          if (JSON.stringify(previous) !== JSON.stringify(merged)) {
-            spriteByAsin.set(asin, merged)
-            lastChangeAt = now
+          if (waitSs) {
+            const attrs = mergeSellerSpriteFields(sprite.get(asin), parseSellerSpriteCard(card))
+            if (attrs) sprite.set(asin, attrs)
+            if (!hasAllSellerSpriteMetrics(attrs) && spriteWaitMs < SS_SEARCH_LIMIT_MS && Date.now() - since < SS_SEARCH_TAIL_MS) {
+              waiting = true
+              continue
+            }
           }
-        }
-        const ready = [...asins].filter((asin) => spriteByAsin.has(asin)).length
-        if (!spriteByAsin.size && hasLoginPrompt) {
-          login = true
-          break
-        }
-        if (asins.size > 0 && [...asins].every((asin) => hasAllSellerSpriteMetrics(spriteByAsin.get(asin)))) break
-
-        if (!moved && originalScroll > 0 && !document.hidden) {
-          window.scrollTo({ top: 0, behavior: 'instant' })
-          moved = true
-          nextScrollAt = now + SS_SCROLL_DWELL_MS
-        }
-        const lastCard = cards[cards.length - 1]
-        const canScroll = lastCard && lastCard.getBoundingClientRect().bottom > window.innerHeight && pageCanScrollDown()
-        if (canScroll) {
-          bottomReachedAt = null
-        } else {
-          bottomReachedAt ??= now
-          const settled = now - Math.max(bottomReachedAt, lastChangeAt) >= SS_QUIET_MS
-          if (settled && !panelFound) break
-          if (settled && now - bottomReachedAt >= SS_SEARCH_TAIL_MS) break
-        }
-        if (now >= deadline) break
-
-        if (document.hidden) {
-          onProgress(`切回此页继续滚动 · 卖家精灵 ${ready}/${asins.size}`)
-        } else {
-          onProgress(`${canScroll ? '滚动加载' : '等待卖家精灵'} ${ready}/${asins.size}`)
-          if (canScroll && now >= nextScrollAt) {
-            scrollSellerSpriteViewport()
-            moved = true
-            nextScrollAt = now + SS_SCROLL_DWELL_MS
+          if (!extractCardTitle(card)) {
+            if (settled && Date.now() - since > 8000) throw new Error(`ASIN ${asin} 的商品卡片未加载完整，请重试本页`)
+            continue
           }
+          ready.push(card)
+          pending.delete(asin)
         }
-        if (onBatchProgress && now - lastBatchProgressAt >= 5000) {
-          lastBatchProgressAt = now
-          void onBatchProgress({ sellerSpriteReady: ready, sellerSpriteTotal: asins.size })
+        for (const item of parseSearchCards(sprite, ready)) {
+          item.attrs = withSellerSpriteStatus(item.attrs, waitSs ? 'timeout' : 'skipped',
+            waitSs ? '本页等待结束，未读到完整卖家精灵字段' : '未启用等待卖家精灵')
+          products.set(item.platformProductId, item)
         }
+        if (settled && !pending.size && discovered.size && products.size + skipped.size === discovered.size) {
+          return { products: [...products.values()], asins: [...discovered.keys()], skipped: skipped.size }
+        }
+        onProgress(`第 ${expectedPage} 页 · 已识别 ${discovered.size} · 跳过重复 ${skipped.size}`)
+        if (onBatchProgress && Date.now() - lastProgress > 5000) {
+          await onBatchProgress({ sellerSpriteReady: sprite.size, sellerSpriteTotal: products.size + pending.size })
+          lastProgress = Date.now()
+        }
+        if (waiting) spriteWaitMs += 400
+        if (!bottom && !waiting) scrollSellerSpriteViewport()
         await sleep(400)
       }
-
-      const status = login ? 'login' : panelFound ? 'timeout' : 'absent'
-      const message = login ? '卖家精灵未登录或需开通'
-        : panelFound ? '等待超时，本商品未读取到卖家精灵字段'
-          : '等待期间未检测到卖家精灵面板'
-      return parseSearchCards(spriteByAsin).map((item) => ({
-        ...item,
-        attrs: withSellerSpriteStatus(item.attrs, status, message)
-      }))
+      throw new Error(`第 ${expectedPage} 页未确认加载完整，请重试本页`)
     } finally {
-      if (moved && location.href === searchUrl && !isAmazonCaptchaPage()) {
-        window.scrollTo({ top: originalScroll, behavior: 'instant' })
-      }
+      if (sameAmazonSearchIntent(location.href, searchUrl)) window.scrollTo({ top: originalScroll, behavior: 'instant' })
     }
-  }
-
-  function mergeSearchItems(all, seen, cards) {
-    let added = 0
-    ;(cards || []).forEach((item) => {
-      const asin = item && item.platformProductId
-      if (!asin || seen.has(asin)) return
-      seen.add(asin)
-      all.push(item)
-      added += 1
-    })
-    return added
   }
 
   function restoreAmazonBatchContext() {
@@ -1577,12 +1553,10 @@
   }
 
   async function saveSearchJob(job) {
-    try {
-      const key = searchJobStorageKey()
-      await chrome.storage.local.set({
-        [key]: Object.assign({}, job, { batchTask: activeAmazonBatchTask, at: Date.now() })
-      })
-    } catch (_) { /* ignore */ }
+    const key = searchJobStorageKey()
+    await chrome.storage.local.set({
+      [key]: { ...job, batchTask: activeAmazonBatchTask, at: Date.now() }
+    })
   }
 
   async function clearSearchJob() {
@@ -1620,6 +1594,11 @@
   function jobSnapshot(state, pageNumber) {
     const snap = {
       items: state.items,
+      ingestedCount: state.ingestedCount,
+      skippedCount: state.skippedCount,
+      sellerSpriteCount: state.sellerSpriteCount,
+      searchKeyword: extractSearchKeyword(),
+      host: location.hostname,
       seenAsins: Array.from(state.seenAsins || []),
       pagesDone: state.pagesDone,
       pageNumber,
@@ -1628,7 +1607,6 @@
       enrichDp: !!state.enrichDp,
       waitSellerSprite: state.waitSellerSprite !== false
     }
-    if (state.stalePageRetry != null) snap.stalePageRetry = Number(state.stalePageRetry) || 0
     return snap
   }
 
@@ -1647,7 +1625,12 @@
 
     const next = findNextPageLink()
     const targetUrl = buildSearchPageUrl(targetPage)
-    if (!next) return false
+    if (!next) {
+      if (endPage === 0 && !qs('.s-pagination-next.s-pagination-disabled, .s-pagination-next[aria-disabled="true"]')) {
+        throw new Error(`第 ${current} 页已保存，未能确认末页，请检查分页控件`)
+      }
+      return false
+    }
     if (!targetUrl) return false
 
     await sleep(800 + Math.floor(Math.random() * 700))
@@ -2048,41 +2031,21 @@
     return response
   }
 
-  async function scrapeOneSearchPage(btn, ctx) {
-    const {
-      pageNumber, waitSs, batchTask, pagesDone, all, seen
-    } = ctx
-    setBtnState(btn, `采集第 ${pageNumber} 页…`, null, true)
-    const cards = await collectCurrentSearchPage(btn, batchTask
-      ? info => reportAmazonBatchProgress(batchTask, {
-        pagesDone, itemCount: all.length, currentPage: pageNumber, ...info
-      })
-      : null, { waitSellerSprite: waitSs, expectedPage: pageNumber })
-    if (!cards.length) {
-      return { ok: false, added: 0, cardCount: 0, error: `第 ${pageNumber} 页未读取到商品` }
-    }
-    const added = mergeSearchItems(all, seen, cards)
-    setBtnState(btn, `第 ${pageNumber} 页已抓取 +${added}（累计 ${all.length}）`, 'rgt-ok', true)
-    if (batchTask) {
-      await reportAmazonBatchProgress(batchTask, {
-        pagesDone,
-        itemCount: all.length,
-        currentPage: pageNumber,
-        pageAdded: added
-      })
-    }
-    // Let UI show "已抓取" before flipping / validating.
-    await sleep(600 + Math.floor(Math.random() * 400))
-    return { ok: true, added, cardCount: cards.length }
-  }
-
   async function runSearchScrape(btn, existingJob) {
     if (isAmazonCaptchaPage()) {
       throw new Error('请先完成人机验证后点抓取')
     }
     const batchTask = existingJob?.batchTask || restoreAmazonBatchContext()
     if (batchTask) saveAmazonBatchContext(batchTask)
-    const all = existingJob && Array.isArray(existingJob.items) ? existingJob.items.slice() : []
+    let ingestedCount = existingJob?.ingestedCount || 0
+    let skippedCount = existingJob?.skippedCount || 0
+    let sellerSpriteCount = existingJob?.sellerSpriteCount || 0
+    // Older checkpoints held pending full records until the last page.
+    if (existingJob?.items?.length) {
+      const legacy = await ingestSearchItems(existingJob.items)
+      ingestedCount += legacy.inserted.size
+      skippedCount += legacy.skipped
+    }
     const seen = new Set(existingJob && Array.isArray(existingJob.seenAsins) ? existingJob.seenAsins : [])
     const currentPage = currentSearchPageNumber()
     const requestedRange = requestedSearchPageRange || { startPage: currentPage, endPage: currentPage }
@@ -2104,9 +2067,6 @@
     requestedWaitSellerSprite = waitSs
     let pagesDone = existingJob && existingJob.pagesDone ? Number(existingJob.pagesDone) : 0
     let pageNumber = currentPage
-    let stalePageRetry = existingJob && existingJob.stalePageRetry != null
-      ? Number(existingJob.stalePageRetry)
-      : null
     const expectedPage = existingJob?.pageNumber ?? (existingJob ? startPage + pagesDone : null)
     if (expectedPage != null && currentPage !== expectedPage) {
       throw new Error(`翻页结果异常，预期第 ${expectedPage} 页，实际第 ${currentPage} 页`)
@@ -2118,7 +2078,7 @@
     if (pageNumber < startPage) {
       setBtnState(btn, `跳到起始第 ${startPage} 页（到达后抓取）…`, null, true)
       await saveSearchJob(jobSnapshot({
-        items: all, seenAsins: seen, pagesDone: 0,
+        items: [], ingestedCount, skippedCount, sellerSpriteCount, seenAsins: seen, pagesDone: 0,
         startPage, endPage, enrichDp: doEnrich, waitSellerSprite: waitSs
       }, startPage))
       location.assign(buildSearchPageUrl(startPage))
@@ -2146,41 +2106,32 @@
         break
       }
 
-      // Phase A: scrape THIS page completely before any navigation.
-      const scraped = await scrapeOneSearchPage(btn, {
-        pageNumber, waitSs, batchTask, pagesDone, all, seen
-      })
-      if (!scraped.ok) {
-        incomplete = scraped.error || `第 ${pageNumber} 页抓取失败`
-        break
+      await saveSearchJob(jobSnapshot({
+        items: [], ingestedCount, skippedCount, sellerSpriteCount, seenAsins: seen, pagesDone,
+        startPage, endPage, enrichDp: doEnrich, waitSellerSprite: waitSs
+      }, pageNumber))
+      // Confirm every identified card before advancing the checkpoint.
+      const page = await collectCurrentSearchPage(btn, batchTask
+        ? info => reportAmazonBatchProgress(batchTask, { pagesDone, currentPage: pageNumber, ...info })
+        : null, { expectedPage: pageNumber, waitSellerSprite: waitSs, seen })
+      let added = 0
+      if (page.products.length) {
+        const saved = await finishSearchScrape(btn, page.products, doEnrich, { startPage: pageNumber, endPage: pageNumber })
+        added = saved.ingested
+        skippedCount += saved.skipped
+        sellerSpriteCount += summarizeSellerSprite(page.products).hit
       }
-
-      // Non-first page in this job must yield new ASINs; else DOM is still the previous page.
-      if (pagesDone > 0 && scraped.added === 0) {
-        if (stalePageRetry !== pageNumber) {
-          setBtnState(btn, `第 ${pageNumber} 页无新增，强制刷新后重抓…`, null, true)
-          stalePageRetry = pageNumber
-          await saveSearchJob(jobSnapshot({
-            items: all, seenAsins: seen, pagesDone,
-            startPage, endPage, enrichDp: doEnrich, waitSellerSprite: waitSs,
-            stalePageRetry
-          }, pageNumber))
-          location.assign(buildSearchPageUrl(pageNumber))
-          return 'pending'
-        }
-        incomplete = `第 ${pageNumber} 页无新增 ASIN，翻页未生效（卡片 ${scraped.cardCount || 0}）`
-        break
-      }
-
+      page.asins.forEach(asin => seen.add(asin))
+      ingestedCount += added
+      skippedCount += page.skipped
       pagesDone += 1
       lastPageNumber = pageNumber
-      stalePageRetry = null
       if (batchTask) {
         await reportAmazonBatchProgress(batchTask, {
           pagesDone,
-          itemCount: all.length,
+          itemCount: seen.size,
           currentPage: pageNumber,
-          pageAdded: scraped.added
+          pageAdded: added, ingestedCount, skippedCount
         })
       }
 
@@ -2198,7 +2149,7 @@
       // Phase B: hard-nav to next page only after this page counted.
       setBtnState(btn, `第 ${pageNumber} 页已完成，翻到第 ${pageNumber + 1} 页…`, null, true)
       const nav = await advanceToSearchPage({
-        items: all, seenAsins: seen, pagesDone, pageNumber,
+        items: [], ingestedCount, skippedCount, sellerSpriteCount, seenAsins: seen, pagesDone, pageNumber,
         startPage, endPage, enrichDp: doEnrich, waitSellerSprite: waitSs
       })
       if (nav === 'navigate') return 'pending'
@@ -2208,38 +2159,29 @@
       }
       pageNumber += 1
     }
-    if (!all.length && incomplete && !pausedByControl && !stoppedByControl) throw new Error(incomplete)
-    const sellerSpriteCount = summarizeSellerSprite(all).hit
-    let ingestedCount = 0
-    let skippedCount = 0
-    if (all.length && !stoppedByControl) {
-      const ingestResult = await finishSearchScrape(btn, all, doEnrich && !pausedByControl, {
-        startPage, endPage: lastPageNumber,
-        onIngestProgress: batchTask ? (count, skipped) => reportAmazonBatchProgress(batchTask, {
-          pagesDone, itemCount: all.length, ingestedCount: count, skippedCount: skipped || 0, sellerSpriteCount,
-          enriching: doEnrich && !pausedByControl && count === all.length
-        }) : undefined
-      })
-      ingestedCount = ingestResult.ingested || 0
-      skippedCount = ingestResult.skipped || 0
-    }
     if (pausedByControl) {
       await saveSearchJob(jobSnapshot({
-        items: all, seenAsins: seen, pagesDone,
+        items: [], ingestedCount, skippedCount, sellerSpriteCount, seenAsins: seen, pagesDone,
         startPage, endPage, enrichDp: doEnrich, waitSellerSprite: waitSs
       }, lastPageNumber + 1))
       if (batchTask) await sendAmazonBatchTaskResult(true, {
-        paused: true, pagesDone, itemCount: all.length, ingestedCount, skippedCount, sellerSpriteCount
+        paused: true, pagesDone, itemCount: seen.size, ingestedCount, skippedCount, sellerSpriteCount
       })
       setBtnState(btn, '已暂停', 'rgt-ok', false)
       return 'paused'
     }
     await clearSearchJob()
     if (batchTask) await sendAmazonBatchTaskResult(!incomplete && !stoppedByControl, {
-      pagesDone, itemCount: all.length, ingestedCount, skippedCount, sellerSpriteCount,
+      pagesDone, itemCount: seen.size, ingestedCount, skippedCount, sellerSpriteCount,
       cancelled: stoppedByControl,
       error: incomplete || (stoppedByControl ? '已停止' : '')
     })
+    if (incomplete && !batchTask) throw new Error(incomplete)
+    if (incomplete || stoppedByControl) {
+      setBtnState(btn, incomplete || '已停止', 'rgt-err', false)
+      return 'done'
+    }
+    setBtnState(btn, `已完成 ${pagesDone} 页 · 新增 ${ingestedCount} · 重复 ${skippedCount}`, 'rgt-ok', false)
     return 'done'
   }
 
@@ -2272,6 +2214,8 @@
     const loaded = await loadSearchJobForResume()
     if (!loaded) return false
     const job = loaded.job
+    if (job.host && (job.host !== location.hostname || job.searchKeyword !== extractSearchKeyword()
+        || job.pageNumber !== currentSearchPageNumber())) return false
     if (job.batchTask) saveAmazonBatchContext(job.batchTask)
     const btn = document.getElementById(BTN_ID)
     if (!btn) return false
