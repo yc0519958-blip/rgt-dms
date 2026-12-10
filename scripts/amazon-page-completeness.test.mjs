@@ -24,7 +24,7 @@ function scan({ allKnown = false, waitSs = false, rejectLookup = false, slow = f
     location: { href: 'https://www.amazon.com/s?k=rack' },
     isAmazonCaptchaPage: () => false, currentSearchPageNumber: () => 1,
     sameAmazonSearchIntent: () => true, shouldWaitSellerSprite: () => waitSs,
-    extractSearchKeyword: () => 'rack', marketplaceZipConfig: () => ({ site: 'US' }),
+    extractSearchKeyword: () => 'rack', amazonMarketForHost: () => ({ site: 'US' }),
     searchResultNodes: () => waitSs ? [card('A' + scroll), card('A' + scroll)] : Array.from({length: 8}, (_, i) => card('A' + i)),
     pageCanScrollDown: () => scroll < 7, scrollSellerSpriteViewport: () => { scroll++ },
     chunk: ids => ids.length ? [ids] : [],

@@ -1,4 +1,5 @@
 importScripts('selection-autorun.js')
+importScripts('amazon-markets.js')
 
 const DEFAULTS = {
   apiBase: 'http://localhost:8080',
@@ -551,25 +552,7 @@ async function reloadProductTabs() {
   try {
     const tabs = await chrome.tabs.query({
       url: [
-        '*://*.amazon.com/*',
-        '*://*.amazon.co.uk/*',
-        '*://*.amazon.de/*',
-        '*://*.amazon.fr/*',
-        '*://*.amazon.it/*',
-        '*://*.amazon.es/*',
-        '*://*.amazon.ca/*',
-        '*://*.amazon.co.jp/*',
-        '*://*.amazon.com.au/*',
-        '*://*.amazon.nl/*',
-        '*://*.amazon.se/*',
-        '*://*.amazon.pl/*',
-        '*://*.amazon.com.be/*',
-        '*://*.amazon.com.mx/*',
-        '*://*.amazon.in/*',
-        '*://*.amazon.ae/*',
-        '*://*.amazon.sa/*',
-        '*://*.amazon.sg/*',
-        '*://*.amazon.com.br/*',
+        ...amazonMarkets.map(({ domain }) => `*://*.${domain}/*`),
         '*://*.temu.com/*',
         '*://*.1688.com/*',
         'http://127.0.0.1:5173/*',
@@ -886,16 +869,9 @@ async function apiGet(path, retried) {
 }
 
 function amazonSiteHost(site) {
-  return ({
-    US: 'www.amazon.com',
-    DE: 'www.amazon.de',
-    UK: 'www.amazon.co.uk',
-    CA: 'www.amazon.ca',
-    FR: 'www.amazon.fr',
-    IT: 'www.amazon.it',
-    ES: 'www.amazon.es',
-    JP: 'www.amazon.co.jp'
-  })[site] || 'www.amazon.com'
+  const market = amazonMarkets.find(entry => entry.site === site)
+  if (!market) throw new Error('无法识别 Amazon 站点：' + site)
+  return 'www.' + market.domain
 }
 
 function normalizeAmazonBatchPageRange(startPage, endPage) {
@@ -986,6 +962,8 @@ async function startAmazonKeywordBatch(payload = {}, sender, requestId) {
   }
   if (previous?.status === 'RUNNING') throw new Error('已有关键词批量任务正在运行，请查看当前进度')
 
+  const site = String(payload.site || 'US').trim().toUpperCase()
+  amazonSiteHost(site)
   const range = normalizeAmazonBatchPageRange(payload.startPage, payload.endPage)
   const waitSellerSprite = payload.waitSellerSprite === false || payload.waitSellerSprite === 0
     || payload.waitSellerSprite === '0' || payload.waitSellerSprite === 'false'
@@ -995,7 +973,7 @@ async function startAmazonKeywordBatch(payload = {}, sender, requestId) {
     batchId,
     requestId: requestId || null,
     status: 'RUNNING',
-    site: String(payload.site || 'US').toUpperCase(),
+    site,
     ...range,
     waitSellerSprite,
     activeTaskId: null,

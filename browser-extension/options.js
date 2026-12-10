@@ -14,10 +14,47 @@ const DROPSHIP_DEFAULTS = {
   maxSellerCount: 10
 }
 
+let priceSettings = {}
+let selectedCurrency = 'USD'
+const currencySelect = $('priceCurrency')
+for (const currency of new Set(amazonMarkets.map(market => market.currency))) {
+  currencySelect.add(new Option(currency, currency))
+}
+
+function showRange() {
+  const range = amazonPriceRange(priceSettings, selectedCurrency)
+  $('minPrice').value = range?.min ?? ''
+  $('maxPrice').value = range?.max ?? ''
+}
+
+function rememberRange() {
+  const min = $('minPrice')
+  const max = $('maxPrice')
+  if (min.value === '' && max.value === '') {
+    priceSettings.priceRanges[selectedCurrency] = null
+    return true
+  }
+  if (min.value === '' || max.value === '' || !min.validity.valid || !max.validity.valid || min.valueAsNumber > max.valueAsNumber) {
+    setMsg('请填写有效的价格上下限，上限须大于或等于下限。', false)
+    return false
+  }
+  priceSettings.priceRanges[selectedCurrency] = { min: min.valueAsNumber, max: max.valueAsNumber }
+  return true
+}
+
+currencySelect.addEventListener('change', () => {
+  if (!rememberRange()) {
+    currencySelect.value = selectedCurrency
+    return
+  }
+  selectedCurrency = currencySelect.value
+  showRange()
+})
+
 function fillRules(rules) {
   const r = Object.assign({}, DROPSHIP_DEFAULTS, rules && typeof rules === 'object' ? rules : {})
-  $('minPrice').value = r.minPrice
-  $('maxPrice').value = r.maxPrice
+  priceSettings = { ...r, priceRanges: { ...r.priceRanges } }
+  showRange()
   $('minRating').value = r.minRating
   $('minReviews').value = r.minReviews
   $('maxReviews').value = r.maxReviews
@@ -31,8 +68,9 @@ function readRules() {
     return Number.isFinite(n) ? n : fallback
   }
   return {
-    minPrice: num('minPrice', DROPSHIP_DEFAULTS.minPrice),
-    maxPrice: num('maxPrice', DROPSHIP_DEFAULTS.maxPrice),
+    minPrice: priceSettings.minPrice,
+    maxPrice: priceSettings.maxPrice,
+    priceRanges: priceSettings.priceRanges,
     minRating: num('minRating', DROPSHIP_DEFAULTS.minRating),
     minReviews: num('minReviews', DROPSHIP_DEFAULTS.minReviews),
     maxReviews: num('maxReviews', DROPSHIP_DEFAULTS.maxReviews),
@@ -66,6 +104,7 @@ function setMsg(text, ok) {
 }
 
 async function saveOnly() {
+  if (!rememberRange()) return
   await chrome.storage.local.set({
     apiBase: $('apiBase').value.trim().replace(/\/$/, ''),
     token: $('token').value.trim(),
@@ -77,6 +116,7 @@ async function saveOnly() {
 }
 
 async function loginAndSave(silent) {
+  if (!rememberRange()) return
   const apiBase = $('apiBase').value.trim().replace(/\/$/, '') || DEFAULTS.apiBase
   const username = $('username').value.trim()
   const password = $('password').value

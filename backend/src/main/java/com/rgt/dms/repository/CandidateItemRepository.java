@@ -24,7 +24,7 @@ public interface CandidateItemRepository extends JpaRepository<CandidateItem, Lo
     @Query("""
             SELECT UPPER(c.referenceAsin) FROM CandidateItem c
             WHERE c.platform = :platform
-              AND (:site IS NULL OR c.site = :site OR c.site IS NULL)
+              AND (:site IS NULL OR c.site = :site)
               AND UPPER(c.referenceAsin) IN :asins
             """)
     List<String> findExistingReferenceAsins(@Param("platform") Platform platform,

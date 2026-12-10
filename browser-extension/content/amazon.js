@@ -161,7 +161,7 @@
       || textOf(qs('.a-price [aria-hidden="true"]', scope))
       || textOf(qs('.a-offscreen', scope))
     if (a11y) return parsePrice(a11y)
-    return { price: null, currency: 'USD' }
+    return { price: null, currency: marketplaceCurrency() }
   }
 
   function extractMainPrice() {
@@ -181,40 +181,18 @@
   }
 
   function parsePrice(raw) {
-    if (!raw) return { price: null, currency: 'USD' }
+    if (!raw) return { price: null, currency: marketplaceCurrency() }
     const text = String(raw)
-    const currency = /€|\bEUR\b/i.test(text) ? 'EUR'
-      : /£|\bGBP\b/i.test(text) ? 'GBP'
-        : /¥|￥|\bJPY\b/i.test(text) ? 'JPY'
-          : /\bCAD\b|C\$/i.test(text) ? 'CAD'
-            : /₹|\bINR\b/i.test(text) ? 'INR'
-              : /\bAUD\b|A\$/i.test(text) ? 'AUD'
-                : /\bMXN\b|MX\$/i.test(text) ? 'MXN'
-                  : /\bPLN\b|zł/i.test(text) ? 'PLN'
-                    : /\bSGD\b|S\$/i.test(text) ? 'SGD'
-                      : /\bAED\b/i.test(text) ? 'AED'
-                        : /\bSAR\b/i.test(text) ? 'SAR'
-                          : /\bBRL\b|R\$/i.test(text) ? 'BRL'
-                            : marketplaceCurrency()
+    const explicit = amazonMarkets.find(({ currency }) => new RegExp('\\b' + currency + '\\b', 'i').test(text))
+    const symbols = { '€': 'EUR', '£': 'GBP', '¥': 'JPY', '￥': 'JPY', '₹': 'INR', 'C$': 'CAD', 'A$': 'AUD', 'MX$': 'MXN', 'zł': 'PLN', 'R$': 'BRL', 'S$': 'SGD', 'US$': 'USD' }
+    const symbol = text.match(/US\$|MX\$|[CARS]\$|[€£¥￥₹]|zł/i)?.[0]
+    const currency = explicit?.currency || symbols[symbol] || marketplaceCurrency()
     const price = parseSsMoney(text)
     return { price: Number.isFinite(price) ? price : null, currency }
   }
 
   function marketplaceCurrency(host) {
-    const hostname = String(host || location.hostname || '').toLowerCase()
-    if (/amazon\.co\.uk$/.test(hostname)) return 'GBP'
-    if (/amazon\.(?:de|fr|it|es|nl|com\.be|se)$/.test(hostname)) return 'EUR'
-    if (/amazon\.ca$/.test(hostname)) return 'CAD'
-    if (/amazon\.co\.jp$/.test(hostname)) return 'JPY'
-    if (/amazon\.com\.au$/.test(hostname)) return 'AUD'
-    if (/amazon\.com\.mx$/.test(hostname)) return 'MXN'
-    if (/amazon\.in$/.test(hostname)) return 'INR'
-    if (/amazon\.sg$/.test(hostname)) return 'SGD'
-    if (/amazon\.ae$/.test(hostname)) return 'AED'
-    if (/amazon\.sa$/.test(hostname)) return 'SAR'
-    if (/amazon\.pl$/.test(hostname)) return 'PLN'
-    if (/amazon\.com\.br$/.test(hostname)) return 'BRL'
-    return 'USD'
+    return amazonMarketForHost(host || location.hostname).currency
   }
 
   /** Strip Amazon CDN size tokens so ._SS40_ / ._AC_SL1500_ collapse to one key. */
@@ -456,7 +434,7 @@
       source: 'browser-extension',
       selectedVariant: true,
       attrs: Object.assign({
-        site: MARKETPLACE_ZIPS[String(location.hostname || '').toLowerCase()]?.site || 'US',
+        site: amazonMarketForHost(location.hostname).site,
         captureMode: 'product-detail'
       }, sellerSprite)
     }
@@ -798,24 +776,7 @@
   }
 
   function sellerSpriteCurrency(raw) {
-    const value = String(raw || '')
-    if (/€/.test(value)) return 'EUR'
-    if (/£/.test(value)) return 'GBP'
-    if (/¥|￥/.test(value)) return 'JPY'
-    const host = String(location.hostname || '').toLowerCase()
-    if (/amazon\.co\.uk$/.test(host)) return 'GBP'
-    if (/amazon\.(?:de|fr|it|es|nl|com\.be|se)$/.test(host)) return 'EUR'
-    if (/amazon\.ca$/.test(host)) return 'CAD'
-    if (/amazon\.co\.jp$/.test(host)) return 'JPY'
-    if (/amazon\.com\.au$/.test(host)) return 'AUD'
-    if (/amazon\.com\.mx$/.test(host)) return 'MXN'
-    if (/amazon\.in$/.test(host)) return 'INR'
-    if (/amazon\.sg$/.test(host)) return 'SGD'
-    if (/amazon\.ae$/.test(host)) return 'AED'
-    if (/amazon\.sa$/.test(host)) return 'SAR'
-    if (/amazon\.pl$/.test(host)) return 'PLN'
-    if (/amazon\.com\.br$/.test(host)) return 'BRL'
-    return 'USD'
+    return parsePrice(raw).currency
   }
 
   function ssValueByLabel(root, labelRe) {
@@ -1135,10 +1096,11 @@
       const mergedRating = rating != null ? rating : ssAttrs.ssRating
       const mergedReviews = reviewCount != null ? reviewCount : ssAttrs.ssReviewCount
       const mergedPrice = priced.price != null ? priced.price : ssAttrs.ssPrice
+      const currency = priced.price != null ? priced.currency : ssAttrs.ssCurrency || marketplaceCurrency()
       const scored = scoreDropship({
         title,
         price: mergedPrice,
-        currency: priced.currency,
+        currency,
         rating: mergedRating,
         reviewCount: mergedReviews,
         sponsored,
@@ -1155,6 +1117,7 @@
         rating: mergedRating,
         sponsored,
         prime,
+        site: amazonMarketForHost(location.hostname).site,
         searchUrl: location.href.split('#')[0]
       }, ssAttrs)
       if (searchKeyword) attrs.keyword = searchKeyword
@@ -1165,7 +1128,7 @@
         title: title || `Amazon-${asin}`,
         copywriting: null,
         price: mergedPrice,
-        currency: priced.currency || 'USD',
+        currency,
         size: null,
         color: null,
         weight: null,
@@ -1197,14 +1160,17 @@
       return { score: 10, grade: 'skip', reasons: ['亚马逊自营品牌'] }
     }
 
+    const currency = card.currency || marketplaceCurrency()
+    const range = amazonPriceRange(rules, currency)
     if (card.price == null) {
       reasons.push('无价格')
       grade = 'skip'
       score -= 40
-    } else if (card.price < rules.minPrice || card.price > rules.maxPrice) {
-      const currency = card.currency || marketplaceCurrency()
-      reasons.push(`价格${card.price} ${currency}不在${rules.minPrice}-${rules.maxPrice} ${currency}`)
-      if (card.price >= 5 && card.price <= 60) {
+    } else if (!range) {
+      reasons.push(`尚未设置 ${currency} 价格区间`)
+    } else if (card.price < range.min || card.price > range.max) {
+      reasons.push(`价格${card.price} ${currency}不在${range.min}-${range.max} ${currency}`)
+      if (card.price >= range.min * (5 / 8) && card.price <= range.max * (60 / 45)) {
         grade = 'watch'
         score -= 15
       } else {
@@ -1414,7 +1380,7 @@
     if (!searchResultNodes().length) throw new Error('未读取到搜索结果，本页未完成')
 
     const waitSs = shouldWaitSellerSprite(options && options.waitSellerSprite)
-    const site = marketplaceZipConfig()?.site
+    const site = amazonMarketForHost(location.hostname).site
     const keyword = extractSearchKeyword()
     const searchUrl = location.href
     const originalScroll = window.scrollY

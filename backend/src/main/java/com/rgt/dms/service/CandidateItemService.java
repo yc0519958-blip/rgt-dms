@@ -685,18 +685,17 @@ public class CandidateItemService {
     private static String amazonSite(ExtensionIngestRequest request) {
         Map<String, Object> attrs = request.getAttrs() == null ? Map.of() : request.getAttrs();
         String site = blankToNull(asString(attrs.get("site")));
-        if (site != null) return AmazonMarketplaces.normalizeSite(site);
+        String productUrl = blankToNull(request.getProductUrl());
+        if (productUrl != null) return AmazonMarketplaces.siteFromHostOrUrl(productUrl);
         String searchUrl = blankToNull(asString(attrs.get("searchUrl")));
-        return AmazonMarketplaces.siteFromHostOrUrl(searchUrl != null ? searchUrl : request.getProductUrl());
+        return searchUrl != null ? AmazonMarketplaces.siteFromHostOrUrl(searchUrl) : AmazonMarketplaces.normalizeSite(site);
     }
 
     @Transactional
     public Optional<CandidateItem> findAmazonCandidate(ExtensionIngestRequest request) {
         String asin = request.getPlatformProductId().trim().toUpperCase(Locale.ROOT);
         return candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(
-                        Platform.AMAZON, amazonSite(request), asin)
-                .or(() -> candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(
-                        Platform.AMAZON, null, asin));
+                        Platform.AMAZON, amazonSite(request), asin);
     }
 
     @Transactional
@@ -707,8 +706,6 @@ public class CandidateItemService {
         // Lock matches in a consistent order across overlapping page requests.
         for (String asin : existingAmazonAsins(market, asins).stream().distinct().sorted().toList()) {
             candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(Platform.AMAZON, market, asin)
-                    .or(() -> candidateItemRepository.findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(
-                            Platform.AMAZON, null, asin))
                     .ifPresent(item -> {
                         item.addSearchKeyword(keyword);
                         matched.add(asin);

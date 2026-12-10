@@ -5,6 +5,7 @@ import vm from 'node:vm'
 
 const source = readFileSync(new URL('../browser-extension/background.js', import.meta.url), 'utf8')
   .replace("importScripts('selection-autorun.js')", '')
+  .replace("importScripts('amazon-markets.js')", () => readFileSync(new URL('../browser-extension/amazon-markets.js', import.meta.url), 'utf8'))
   // This harness exercises Amazon queue messages, not unrelated background pollers.
   .replace(/^(?:startImageSearchPolling|startAmazonKeywordJobPolling|initializeAutorun)\(\)\s*$/gm, '')
   .replace(/^  (?:startImageSearchPolling|startAmazonKeywordJobPolling)\(\)\s*$/gm, '')

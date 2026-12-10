@@ -20,6 +20,17 @@ public final class AmazonMarketplaces {
         HOSTS.put("IT", "www.amazon.it");
         HOSTS.put("ES", "www.amazon.es");
         HOSTS.put("JP", "www.amazon.co.jp");
+        HOSTS.put("AU", "www.amazon.com.au");
+        HOSTS.put("NL", "www.amazon.nl");
+        HOSTS.put("SE", "www.amazon.se");
+        HOSTS.put("PL", "www.amazon.pl");
+        HOSTS.put("BE", "www.amazon.com.be");
+        HOSTS.put("MX", "www.amazon.com.mx");
+        HOSTS.put("IN", "www.amazon.in");
+        HOSTS.put("AE", "www.amazon.ae");
+        HOSTS.put("SA", "www.amazon.sa");
+        HOSTS.put("SG", "www.amazon.sg");
+        HOSTS.put("BR", "www.amazon.com.br");
     }
 
     private AmazonMarketplaces() {
@@ -30,7 +41,8 @@ public final class AmazonMarketplaces {
             return "US";
         }
         String code = site.trim().toUpperCase(Locale.ROOT);
-        return HOSTS.containsKey(code) ? code : "US";
+        if (!HOSTS.containsKey(code)) throw new IllegalArgumentException("未知 Amazon 站点：" + code);
+        return code;
     }
 
     public static String hostFor(String site) {
@@ -52,7 +64,7 @@ public final class AmazonMarketplaces {
             }
         }
         if (host == null || host.isBlank()) {
-            return "US";
+            throw new IllegalArgumentException("无效的 Amazon 网址");
         }
         host = host.replaceFirst("^www\\.", "");
         for (Map.Entry<String, String> e : HOSTS.entrySet()) {
@@ -61,23 +73,7 @@ public final class AmazonMarketplaces {
                 return e.getKey();
             }
         }
-        if (host.contains("amazon.co.uk")) return "UK";
-        if (host.contains("amazon.co.jp")) return "JP";
-        if (host.contains("amazon.")) {
-            // amazon.com / amazon.de / ...
-            int i = host.indexOf("amazon.");
-            String tld = host.substring(i + "amazon.".length());
-            return switch (tld) {
-                case "com" -> "US";
-                case "de" -> "DE";
-                case "ca" -> "CA";
-                case "fr" -> "FR";
-                case "it" -> "IT";
-                case "es" -> "ES";
-                default -> "US";
-            };
-        }
-        return "US";
+        throw new IllegalArgumentException("无法识别 Amazon 域名：" + host);
     }
 
     public static String searchUrl(String site, String keyword) {

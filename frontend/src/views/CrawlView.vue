@@ -643,27 +643,28 @@ import { useRouter } from 'vue-router'
 import http from '../api/http'
 import { ElMessage } from 'element-plus'
 
-const AMAZON_HOSTS = {
-  US: 'www.amazon.com',
-  DE: 'www.amazon.de',
-  UK: 'www.amazon.co.uk',
-  CA: 'www.amazon.ca',
-  FR: 'www.amazon.fr',
-  IT: 'www.amazon.it',
-  ES: 'www.amazon.es',
-  JP: 'www.amazon.co.jp'
-}
-
 const AMAZON_SITES = [
-  { code: 'US', label: '美国站' },
-  { code: 'DE', label: '德国站' },
-  { code: 'UK', label: '英国站' },
-  { code: 'CA', label: '加拿大' },
-  { code: 'FR', label: '法国站' },
-  { code: 'IT', label: '意大利' },
-  { code: 'ES', label: '西班牙' },
-  { code: 'JP', label: '日本站' }
+  { code: 'US', label: '美国站', host: 'www.amazon.com' },
+  { code: 'DE', label: '德国站', host: 'www.amazon.de' },
+  { code: 'UK', label: '英国站', host: 'www.amazon.co.uk' },
+  { code: 'CA', label: '加拿大站', host: 'www.amazon.ca' },
+  { code: 'FR', label: '法国站', host: 'www.amazon.fr' },
+  { code: 'IT', label: '意大利站', host: 'www.amazon.it' },
+  { code: 'ES', label: '西班牙站', host: 'www.amazon.es' },
+  { code: 'JP', label: '日本站', host: 'www.amazon.co.jp' },
+  { code: 'AU', label: '澳大利亚站', host: 'www.amazon.com.au' },
+  { code: 'NL', label: '荷兰站', host: 'www.amazon.nl' },
+  { code: 'SE', label: '瑞典站', host: 'www.amazon.se' },
+  { code: 'PL', label: '波兰站', host: 'www.amazon.pl' },
+  { code: 'BE', label: '比利时站', host: 'www.amazon.com.be' },
+  { code: 'MX', label: '墨西哥站', host: 'www.amazon.com.mx' },
+  { code: 'IN', label: '印度站', host: 'www.amazon.in' },
+  { code: 'AE', label: '阿联酋站', host: 'www.amazon.ae' },
+  { code: 'SA', label: '沙特站', host: 'www.amazon.sa' },
+  { code: 'SG', label: '新加坡站', host: 'www.amazon.sg' },
+  { code: 'BR', label: '巴西站', host: 'www.amazon.com.br' },
 ]
+const AMAZON_HOSTS = Object.fromEntries(AMAZON_SITES.map(site => [site.code, site.host]))
 
 const MODE_LABELS = {
   keyword: '关键词',
