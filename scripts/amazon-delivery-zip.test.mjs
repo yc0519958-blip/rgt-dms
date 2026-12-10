@@ -8,7 +8,7 @@ const zipHelpers = source.slice(source.indexOf('  const ZIP_INPUT_SELECTOR'), so
 const verifyHelper = source.slice(source.indexOf('  function deliveryLooksOk'), source.indexOf('  function showZipToast'))
 const cfg = { site: 'US', zip: '10001', pos: /usa|\bny\b/i, neg: /hong kong/i }
 
-function harness({ open = true, invalid = false, slow = false, initial = 'Deliver to Hong Kong', variant = 'done', noApply = false, textButtons = false, ignoreApply = false, hidden = false } = {}) {
+function harness({ open = true, invalid = false, slow = false, initial = 'Deliver to Hong Kong', variant = 'done', noApply = false, textButtons = false, ignoreApply = false, hidden = false, session = new Map() } = {}) {
   let now = 0
   let stage = open ? 'input' : 'closed'
   let glow = initial
@@ -55,6 +55,7 @@ function harness({ open = true, invalid = false, slow = false, initial = 'Delive
     if (slow && clicks.includes('Apply') && now - submitAt >= 5000) applied = true
   }
   const context = {
+    sessionStorage: { getItem: key => session.get(key), setItem: (key, value) => session.set(key, value) },
     document, Date: { now: () => now }, qsa, qs: () => trigger,
     getComputedStyle: () => ({ visibility: 'visible' }), textOf: el => el?.value || '',
     clickEl: el => { if (!el) return false; el.click(); return true },
@@ -135,4 +136,15 @@ test('a closed dialog alone is insufficient when the target ZIP never becomes ac
   const h = harness({ ignoreApply: true })
   await assert.rejects(h.api.ensureMarketplaceZip(), /页面未确认目标邮编 10001/)
   assert.deepEqual(h.clicks, ['Apply', 'Done', 'Location', 'Apply', 'Done'])
+})
+
+test('confirmed ZIP is reused on city-only next page but not another ZIP', async () => {
+  const session = new Map()
+  await harness({ initial: 'New York 10001', open: false, session }).api.ensureMarketplaceZip()
+  const next = harness({ initial: 'Deliver to New York', open: false, session })
+  await next.api.ensureMarketplaceZip()
+  assert.deepEqual(next.clicks, [])
+  const wrong = harness({ initial: 'Deliver to New York 10002', open: false, session })
+  await wrong.api.ensureMarketplaceZip()
+  assert.deepEqual(wrong.clicks, ['Location', 'Apply', 'Done'])
 })

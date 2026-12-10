@@ -1407,7 +1407,7 @@ function waitTabComplete(tabId, timeoutMs) {
   })
 }
 
-async function scrapeVariantInTab(origin, asin) {
+async function scrapeVariantInTab(origin, asin, waitSellerSprite) {
   const url = `${origin.replace(/\/$/, '')}/dp/${asin}`
   const tab = await chrome.tabs.create({ url, active: false })
   const tabId = tab.id
@@ -1421,7 +1421,7 @@ async function scrapeVariantInTab(origin, asin) {
     let lastErr = null
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
-        const resp = await chrome.tabs.sendMessage(tabId, { type: 'RGT_SCRAPE_PAGE' })
+        const resp = await chrome.tabs.sendMessage(tabId, { type: 'RGT_SCRAPE_PAGE', waitSellerSprite })
         if (resp && resp.ok && resp.item) {
           const actualAsin = resp.item.platformProductId
           if (actualAsin !== asin) {
@@ -1634,7 +1634,7 @@ async function scrapeAllVariants(payload) {
   for (let i = 0; i < asins.length; i++) {
     const asin = asins[i]
     try {
-      const item = await scrapeVariantInTab(origin, asin)
+      const item = await scrapeVariantInTab(origin, asin, payload?.waitSellerSprite)
       items.push(item)
     } catch (e) {
       errors.push(`${asin}: ${e.message || e}`)
@@ -1683,7 +1683,7 @@ async function enrichAsinsFromSearch(payload) {
   for (let i = 0; i < limited.length; i++) {
     const asin = limited[i]
     try {
-      const item = await scrapeVariantInTab(origin, asin)
+      const item = await scrapeVariantInTab(origin, asin, payload?.waitSellerSprite)
       const searchAttrs = cardAttrs[asin] || {}
       const detailAttrs = item.attrs || {}
       const attrs = { ...searchAttrs, ...detailAttrs, enrichedFromDp: true }
@@ -1693,8 +1693,9 @@ async function enrichAsinsFromSearch(payload) {
       }
       if (searchAttrs.sellerSprite || detailAttrs.sellerSprite) {
         attrs.sellerSprite = true
-        attrs.ssStatus = 'ok'
-        attrs.ssMessage = '已读取卖家精灵字段'
+        attrs.ssComplete = Boolean(searchAttrs.ssComplete || detailAttrs.ssComplete)
+        attrs.ssStatus = attrs.ssComplete ? 'ok' : 'partial'
+        attrs.ssMessage = attrs.ssComplete ? '卖家精灵核心参数已齐' : '已读取部分字段'
         attrs.ssFields = [...spriteFields]
       }
       item.source = 'browser-extension-search'

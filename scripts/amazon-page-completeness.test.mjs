@@ -6,10 +6,11 @@ import vm from 'node:vm'
 const source = readFileSync(new URL('../browser-extension/content/amazon.js', import.meta.url), 'utf8')
 const scanner = source.slice(source.indexOf('  async function collectCurrentSearchPage'), source.indexOf('  function restoreAmazonBatchContext'))
 
-function scan({ allKnown = false, waitSs = false, rejectLookup = false } = {}) {
+function scan({ allKnown = false, waitSs = false, rejectLookup = false, slow = false } = {}) {
   let now = 1000
   let scroll = 0
   const parsed = []
+  const attempts = new Map()
   const spriteReads = []
   const scanned = []
   const card = id => ({
@@ -18,7 +19,7 @@ function scan({ allKnown = false, waitSs = false, rejectLookup = false } = {}) {
   })
   const context = {
     Date: { now: () => now }, sleep: async ms => { now += ms },
-    window: { scrollY: 0, innerHeight: 100, scrollTo() {} },
+    window: { scrollY: 0, innerHeight: 100, scrollTo() {}, scrollBy() { scroll++ } },
     document: { scrollingElement: { scrollHeight: 1000 } },
     location: { href: 'https://www.amazon.com/s?k=rack' },
     isAmazonCaptchaPage: () => false, currentSearchPageNumber: () => 1,
@@ -33,8 +34,8 @@ function scan({ allKnown = false, waitSs = false, rejectLookup = false } = {}) {
       parsed.push(id)
       return { platformProductId: id, attrs: {} }
     }),
-    parseSellerSpriteCard: c => { spriteReads.push(c.getAttribute()); return {} },
-    mergeSellerSpriteFields: (_, attrs) => attrs, hasAllSellerSpriteMetrics: () => true,
+    parseSellerSpriteCard: c => { const id = c.getAttribute(); spriteReads.push(id); attempts.set(id, (attempts.get(id) || 0) + 1); return { complete: !slow || attempts.get(id) >= 25 } },
+    mergeSellerSpriteFields: (_, attrs) => attrs, hasAllSellerSpriteMetrics: a => a?.complete, hasSettledSellerSpriteMetrics: a => a?.complete, SS_SEARCH_TAIL_MS: 15000,
     withSellerSpriteStatus: attrs => attrs,
     chrome: { runtime: { sendMessage: async ({ payload }) => {
       scanned.push(...payload.asins)
@@ -42,7 +43,7 @@ function scan({ allKnown = false, waitSs = false, rejectLookup = false } = {}) {
     } } }
   }
   const run = vm.runInNewContext(scanner + '\ncollectCurrentSearchPage', context)
-  return { parsed, scanned, spriteReads, result: run(null, null, { seen: new Set(['A0']), expectedPage: 1 }) }
+  return { parsed, scanned, spriteReads, attempts, result: run(null, null, { seen: new Set(['A0']), expectedPage: 1 }) }
 }
 
 for (const waitSs of [true, false]) {
@@ -65,4 +66,10 @@ test('failed lookup does not fall through to scrape', async () => {
   const { result, parsed } = scan({ rejectLookup: true })
   await assert.rejects(result, /本页未完成/)
   assert.deepEqual(parsed, [])
+})
+
+test('late cards retain independent waiting budget beyond original page-wide limit', async () => {
+  const { result, attempts } = scan({ waitSs: true, slow: true })
+  assert.equal((await result).products.length, 6)
+  assert.equal(attempts.get('A7'), 25)
 })

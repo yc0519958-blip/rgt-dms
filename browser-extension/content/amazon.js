@@ -13,8 +13,7 @@
   const MAX_ENRICH = 40
   const SEARCH_JOB_TTL_MS = 30 * 60 * 1000
   const SS_SCROLL_DWELL_MS = 600
-  const SS_SEARCH_LIMIT_MS = 22500
-  const SS_SEARCH_TAIL_MS = 6500
+  const SS_SEARCH_TAIL_MS = 15000
   const SS_DETAIL_LIMIT_MS = 15000
   const SS_QUIET_MS = 1500
   const SS_REQUIRED_FIELDS = [
@@ -417,13 +416,13 @@
   }
 
   /** Scrape only the product currently shown on this page (1 item). */
-  async function scrapeAmazonOne(onProgress) {
+  async function scrapeAmazonOne(onProgress, waitSellerSprite) {
     await ensureMarketplaceZip(onProgress)
     const pageAsin = extractAsin()
     if (!pageAsin) throw new Error('未识别到 ASIN，请打开商品详情页')
 
     const sellerSprite = await captureProductSellerSprite(pageAsin, onProgress, {
-      waitSellerSprite: shouldWaitSellerSprite()
+      waitSellerSprite: shouldWaitSellerSprite(waitSellerSprite)
     })
     if (isAmazonCaptchaPage() || extractAsin() !== pageAsin) {
       throw new Error('商品页已变化，请确认当前商品后重新抓取')
@@ -681,7 +680,10 @@
     const merged = { ...previous }
     for (const [key, value] of Object.entries(current)) {
       if (key === 'ssRawValues' && value && typeof value === 'object' && !Array.isArray(value)) {
-        merged.ssRawValues = { ...merged.ssRawValues, ...value }
+        merged.ssRawValues = { ...merged.ssRawValues }
+        for (const [field, raw] of Object.entries(value)) {
+          if (!merged.ssRawValues[field] || !/^(?:loading|加载中|[-—]+|n\/?a$)/i.test(String(raw).trim())) merged.ssRawValues[field] = raw
+        }
         continue
       }
       if (value != null && value !== '' && (!Array.isArray(value) || value.length)) {
@@ -721,6 +723,7 @@
       ...attrs,
       sellerSprite: hasData,
       ssComplete: complete,
+      ssMissingFields: status === 'skipped' ? [] : SS_REQUIRED_FIELDS.filter(([key, raw]) => !hasSellerSpriteMetric(attrs, key, raw)).map(([key]) => key),
       ssStatus: complete ? 'ok' : hasData ? 'partial' : status,
       ssMessage: statusMessage,
       ssFields: hasData ? ssFieldsFromAttrs(attrs) : []
@@ -733,9 +736,14 @@
   }
 
   function hasSellerSpriteMetric(attrs, key, rawKey) {
-    if (attrs?.[key] != null && attrs[key] !== '') return true
-    const raw = attrs?.ssRawValues?.[rawKey]
-    return Boolean(raw) && !/^(?:loading[.…]*|加载中[.…]*)$/i.test(raw.trim())
+    const value = attrs?.[key]
+    return key === 'launchDate' ? typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      : typeof value === 'number' && Number.isFinite(value) && value >= 0
+  }
+
+  function hasSettledSellerSpriteMetrics(attrs) {
+    return SS_REQUIRED_FIELDS.every(([key, rawKey]) => hasSellerSpriteMetric(attrs, key, rawKey)
+      || /^(?:n\/?a|暂无数据|无数据|not available)$/i.test(String(attrs?.ssRawValues?.[rawKey] || '').trim()))
   }
 
   function hasAllSellerSpriteMetrics(attrs) {
@@ -758,7 +766,7 @@
   function parseSsNaNumber(raw) {
     const t = String(raw || '').replace(/,/g, '').trim()
     if (!t || /^n\/?a$/i.test(t) || t === '-' || t === '—' || t === '--') return null
-    const m = t.match(/-?\d+(?:\.\d+)?/)
+    const m = t.match(/^-?\d+(?:\.\d+)?(?=\s*(?:[+%]|件|个|$))/)
     if (!m) return null
     const n = Number(m[0])
     return Number.isFinite(n) ? n : null
@@ -1039,16 +1047,11 @@
 
   async function captureProductSellerSprite(asin, onProgress, options) {
     if (!shouldWaitSellerSprite(options && options.waitSellerSprite)) {
-      const root = findSellerSpriteProductRoot(asin)
-      const attrs = root ? parseSellerSpriteRoot(root) : null
-      if (attrs) {
-        return withSellerSpriteStatus(attrs, 'skipped', '未启用等待卖家精灵（已尽力读取当前面板）')
-      }
       return withSellerSpriteStatus(null, 'skipped', '未启用等待卖家精灵')
     }
 
     const originalScroll = window.scrollY
-    const deadline = Date.now() + (onProgress ? SS_DETAIL_LIMIT_MS : 5000)
+    const deadline = Date.now() + SS_DETAIL_LIMIT_MS
     let nextScrollAt = Date.now()
     let lastChangeAt = Date.now()
     let lastSignature = ''
@@ -1078,8 +1081,7 @@
           login = true
           break
         }
-        if (hasAllSellerSpriteMetrics(collected)
-            || (collected?.sellerSprite && now - lastChangeAt >= SS_QUIET_MS)) break
+        if (hasSettledSellerSpriteMetrics(collected)) break
         const anchor = root || productDetails
         if (!document.hidden && now >= nextScrollAt && pageCanScrollDown()
             && (!anchor || anchor.getBoundingClientRect().top > window.innerHeight * 0.5)) {
@@ -1089,7 +1091,7 @@
         }
         if (!panelFound && !pageCanScrollDown()) {
           emptyPanelBottomAt ??= now
-          if (now - emptyPanelBottomAt >= SS_QUIET_MS) break
+          // Keep waiting until the per-product deadline.
         } else {
           emptyPanelBottomAt = null
         }
@@ -1127,9 +1129,7 @@
       const prime = !!qs('.a-icon-prime, i[aria-label*="Prime"], .s-prime', card)
       const packQty = extractPackQty(title)
       const productUrl = cleanUrl(asin)
-      const ssAttrs = spriteByAsin
-        ? mergeSellerSpriteFields(spriteByAsin.get(asin), parseSellerSpriteCard(card)) || {}
-        : parseSellerSpriteCard(card) || {}
+      const ssAttrs = spriteByAsin?.get(asin) || {}
       const mergedRating = rating != null ? rating : ssAttrs.ssRating
       const mergedReviews = reviewCount != null ? reviewCount : ssAttrs.ssReviewCount
       const mergedPrice = priced.price != null ? priced.price : ssAttrs.ssPrice
@@ -1425,8 +1425,7 @@
     let bottomSince = 0
     let previousHeight = 0
     let lastProgress = 0
-    let spriteWaitMs = 0
-    const deadline = Date.now() + 180000
+    const deadline = Date.now() + (waitSs ? 420000 : 90000)
     try {
       window.scrollTo({ top: 0, behavior: 'instant' })
       while (Date.now() < deadline) {
@@ -1461,7 +1460,7 @@
           const existing = new Set(reply.data.existing)
           for (const asin of ids) {
             if (existing.has(asin)) skipped.add(asin)
-            else pending.set(asin, Date.now())
+            else pending.set(asin, null)
           }
         }
         const height = document.scrollingElement.scrollHeight
@@ -1475,20 +1474,20 @@
         for (const [asin, since] of pending) {
           const card = discovered.get(asin)
           const rect = card.getBoundingClientRect()
-          if (!settled && card.isConnected && (rect.bottom < 0 || rect.top > window.innerHeight)) {
-            pending.set(asin, Date.now())
-            continue
-          }
+          if (!settled && card.isConnected && (rect.bottom < 0 || rect.top > window.innerHeight)) continue
+          if (card.getAttribute('data-asin').trim().toUpperCase() !== asin) throw new Error('商品卡片 ASIN 已变化，请重试本页')
+          const started = since ?? Date.now()
+          if (since == null) pending.set(asin, started)
           if (waitSs) {
             const attrs = mergeSellerSpriteFields(sprite.get(asin), parseSellerSpriteCard(card))
             if (attrs) sprite.set(asin, attrs)
-            if (!hasAllSellerSpriteMetrics(attrs) && spriteWaitMs < SS_SEARCH_LIMIT_MS && Date.now() - since < SS_SEARCH_TAIL_MS) {
+            if (!hasSettledSellerSpriteMetrics(attrs) && Date.now() - started < SS_SEARCH_TAIL_MS) {
               waiting = true
               continue
             }
           }
           if (!extractCardTitle(card)) {
-            if (settled && Date.now() - since > 8000) throw new Error(`ASIN ${asin} 的商品卡片未加载完整，请重试本页`)
+            if (settled && Date.now() - started > 8000) throw new Error(`ASIN ${asin} 的商品卡片未加载完整，请重试本页`)
             continue
           }
           ready.push(card)
@@ -1504,12 +1503,14 @@
         }
         onProgress(`第 ${expectedPage} 页 · 已识别 ${discovered.size} · 跳过重复 ${skipped.size}`)
         if (onBatchProgress && Date.now() - lastProgress > 5000) {
-          await onBatchProgress({ sellerSpriteReady: sprite.size, sellerSpriteTotal: products.size + pending.size })
+          await onBatchProgress({ sellerSpriteReady: [...sprite.values()].filter(hasAllSellerSpriteMetrics).length, sellerSpriteTotal: waitSs ? products.size + pending.size : 0 })
           lastProgress = Date.now()
         }
-        if (waiting) spriteWaitMs += 400
-        if (!bottom && !waiting) scrollSellerSpriteViewport()
-        await sleep(400)
+        if (!bottom && !waiting) {
+          if (waitSs) scrollSellerSpriteViewport()
+          else window.scrollBy({ top: Math.max(1, Math.floor(window.innerHeight * 0.85)), behavior: 'instant' })
+        }
+        await sleep(waitSs ? 400 : 200)
       }
       throw new Error(`第 ${expectedPage} 页未确认加载完整，请重试本页`)
     } finally {
@@ -1958,7 +1959,7 @@
       type: 'RGT_SCRAPE_ALL_VARIANTS',
       payload: {
         asins,
-        origin: location.origin
+        origin: location.origin, waitSellerSprite: shouldWaitSellerSprite()
       }
     })
     if (!result || !result.ok) {
@@ -1990,7 +1991,7 @@
     let extraMsg = `采集 ${collectedCount} 条 · 新入库 ${ingested} 条`
     if (skippedCount) extraMsg += ` · 已有商品 ${skippedCount} 条`
     extraMsg += (pageRange ? ` · ${pageRange}` : '')
-      + ' · 卖家精灵完整 ' + ssSummary.hit + '/' + fresh.length
+      + (resultMeta?.waitSellerSprite === false ? ' · 原生快速采集' : ' · 卖家精灵完整 ' + ssSummary.hit + '/' + fresh.length)
     if (doEnrich && rec.length) {
       if (isAmazonCaptchaPage()) {
         extraMsg += ' · 跳过补全(人机验证)'
@@ -2005,7 +2006,7 @@
           payload: {
             origin: location.origin,
             asins: rec.slice(0, MAX_ENRICH).map((x) => x.platformProductId),
-            cardAttrs
+            cardAttrs, waitSellerSprite: resultMeta?.waitSellerSprite
           }
         })
         if (!enrich || !enrich.ok) {
@@ -2117,7 +2118,7 @@
         : null, { expectedPage: pageNumber, waitSellerSprite: waitSs, seen })
       let added = 0
       if (page.products.length) {
-        const saved = await finishSearchScrape(btn, page.products, doEnrich, { startPage: pageNumber, endPage: pageNumber })
+        const saved = await finishSearchScrape(btn, page.products, doEnrich, { startPage: pageNumber, endPage: pageNumber, waitSellerSprite: waitSs })
         added = saved.ingested
         skippedCount += saved.skipped
         sellerSpriteCount += summarizeSellerSprite(page.products).hit
@@ -2137,7 +2138,7 @@
       }
 
       const afterPageControl = batchTask ? await readAmazonBatchControl() : null
-      if (afterPageControl === 'PAUSED') {
+      if (afterPageControl === 'PAUSED' && !(endPage > 0 && pageNumber >= endPage)) {
         pausedByControl = true
         break
       }
@@ -2192,7 +2193,7 @@
     if (ctx?.batchId && ctx?.taskId) {
       keys.push(`${STORAGE_JOB}:${ctx.batchId}:${ctx.taskId}`)
     }
-    keys.push(STORAGE_JOB)
+    if (!ctx) keys.push(STORAGE_JOB)
     for (const key of keys) {
       try {
         const stored = await chrome.storage.local.get([key])
@@ -2263,6 +2264,12 @@
     }
     if (!task.batchId || !task.taskId) throw new Error('批量任务编号缺失')
     saveAmazonBatchContext(task)
+    const checkpoint = (await loadSearchJobForResume())?.job
+    if (checkpoint && await maybeResumeSearchJob()) return
+    if (checkpoint?.host === location.hostname && checkpoint.searchKeyword === extractSearchKeyword() && checkpoint.pageNumber !== currentSearchPageNumber()) {
+      location.assign(buildSearchPageUrl(checkpoint.pageNumber))
+      return
+    }
     requestedSearchPageRange = normalizeSearchPageRange(task.startPage, task.endPage)
     requestedWaitSellerSprite = task.waitSellerSprite
     const btn = document.getElementById(BTN_ID)
@@ -2434,14 +2441,12 @@
   }
 
   function readGlowDeliveryText() {
-    const parts = [
-      textOf(qs('#glow-ingress-line1')),
-      textOf(qs('#glow-ingress-line2')),
-      textOf(qs('#nav-global-location-popover-link')),
-      textOf(qs('#glow-ingress-block')),
-      textOf(qs('#nav-global-location-slot'))
-    ].filter(Boolean)
-    return parts.join(' ').replace(/\s+/g, ' ').trim()
+    const read = selector => {
+      const el = qsa(selector).find(visibleLocationElement)
+      return textOf(el)
+    }
+    return ([read('#glow-ingress-line1'), read('#glow-ingress-line2')].filter(Boolean).join(' ')
+      || read('#nav-global-location-popover-link') || read('#glow-ingress-block') || read('#nav-global-location-slot')).replace(/\s+/g, ' ').trim()
   }
 
   function normalizeZipToken(zip) {
@@ -2457,6 +2462,22 @@
     if (zipNorm && normalizeZipToken(glow).includes(zipNorm)) return true
     if (cfg.neg && cfg.neg.test(glow)) return false
     return cfg.pos?.test(glow) || false
+  }
+
+  function compatibleUsCity(cfg, glow) {
+    return cfg.site === 'US' && !cfg.neg?.test(glow) && !/\b\d{5}\b/.test(glow)
+      && /\b(?:new york|manhattan)\b/i.test(glow)
+  }
+
+  function zipSessionConfirmed(cfg) {
+    try {
+      const record = JSON.parse(sessionStorage.getItem('rgt-delivery-confirmed:' + (cfg.host || cfg.site)))
+      return record?.zip === cfg.zip && Date.now() - record.at < 6 * 60 * 60 * 1000
+    } catch (_) { return false }
+  }
+
+  function rememberZip(cfg) {
+    try { sessionStorage.setItem('rgt-delivery-confirmed:' + (cfg.host || cfg.site), JSON.stringify({ zip: cfg.zip, at: Date.now() })) } catch (_) {}
   }
 
   function showZipToast(message) {
@@ -2592,7 +2613,11 @@
   }
 
   async function applyMarketplaceZip(cfg, onProgress) {
-    const verified = () => deliveryLooksOk(cfg, readGlowDeliveryText())
+    let submitted = false
+    const verified = () => {
+      const glow = readGlowDeliveryText()
+      return deliveryLooksOk(cfg, glow) || ((submitted || zipSessionConfirmed(cfg)) && compatibleUsCity(cfg, glow))
+    }
     if (verified() && !findLocationDialog()) return true
     onProgress?.(`正在设置送达邮编 ${cfg.zip}…`)
     if (!await openGlowAddressPopover()) throw new Error('未找到配送地址弹窗')
@@ -2632,6 +2657,7 @@
       const error = readZipError(findLocationDialog())
       if (error) throw new Error(`邮编设置失败：${error}`)
       if (!accepted) throw new Error('点击 Apply 后未收到配送地址确认')
+      submitted = true
     }
 
     // There can be a second confirmation popover; only click visible action buttons.
@@ -2660,8 +2686,11 @@
     if (!cfg || !(isProductPage() || isSearchPage())) return
     // Pre-opened keyword tabs must not compete to change the shared delivery address.
     if (zipEnsurePromise) return zipEnsurePromise
-    const verified = () => deliveryLooksOk(cfg, readGlowDeliveryText()) && !findLocationDialog()
-    if (verified()) return
+    const verified = () => {
+      const glow = readGlowDeliveryText()
+      return !findLocationDialog() && (deliveryLooksOk(cfg, glow) || (zipSessionConfirmed(cfg) && compatibleUsCity(cfg, glow)))
+    }
+    if (verified()) { rememberZip(cfg); return }
     zipEnsurePromise = (async () => {
       if (document.hidden) {
         const ready = await waitUntil(() => !document.hidden || verified(), 15000)
@@ -2674,6 +2703,7 @@
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           await applyMarketplaceZip(cfg, onProgress)
+          rememberZip(cfg)
           showZipToast(`已切换送达邮编 ${cfg.zip}`)
           return
         } catch (err) {
@@ -2806,7 +2836,7 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message) return false
     if (message.type === 'RGT_SCRAPE_PAGE') {
-      scrapeAmazonOne()
+      scrapeAmazonOne(undefined, message.waitSellerSprite)
         .then((item) => sendResponse({ ok: true, item }))
         .catch((e) => sendResponse({ ok: false, error: e.message || String(e) }))
       return true
