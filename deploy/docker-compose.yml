@@ -23,6 +23,8 @@ services:
       dockerfile: ../deploy/Dockerfile.backend
     container_name: rgt-backend
     environment:
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      RGT_RESEARCH_MODEL: "${RGT_RESEARCH_MODEL:-gpt-4.1}"
       SPRING_PROFILES_ACTIVE: postgres
       DB_HOST: postgres
       DB_PORT: 5432

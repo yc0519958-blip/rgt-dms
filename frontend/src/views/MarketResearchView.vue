@@ -1,14 +1,16 @@
 <template>
   <main class="research">
-    <header><div><small>商品研究 / 美国站</small><h1>市场选品</h1></div><button class="quiet" @click="refresh">刷新任务</button></header>
+    <header><div><small>商品研究 / 美国站</small><h1>市场选品</h1></div><button class="quiet" @click="refresh(true)">刷新任务</button></header>
     <section class="brief">
       <div><h2>下一批，找什么产品？</h2><p>按购买需求发现机会，附上依据，再按关键词试采。</p></div>
       <form @submit.prevent="start">
         <label for="market-direction">研究方向 <span>可选</span></label>
         <input id="market-direction" v-model="direction" maxlength="400" placeholder="例如：适合随身行李的旅行收纳。留空由 AI 自主发现。" />
-        <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>美国站 · 最多 10 个方向 · 每词前 5 页</span><button :disabled="busy || !configured">{{ busy ? '正在建立…' : '启动选品小组' }}</button></footer>
+        <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>美国站 · 最多 10 个方向 · 每词前 5 页</span><button :disabled="busy">{{ busy ? '正在建立…' : '启动选品小组' }}</button></footer>
       </form>
       <p v-if="configured === false" class="notice">服务端配置 OPENAI_API_KEY 后可启动联网研究。已有任务仍可查看。</p>
+      <p v-if="feedback" role="status">{{ feedback }}</p>
+      <p v-if="refreshError" role="alert" class="notice">{{ refreshError }}</p>
       <p v-if="error" role="alert" class="notice">{{ error }}</p>
     </section>
     <div class="workspace">
@@ -54,32 +56,75 @@ const actions=computed(()=>{try{return JSON.parse(current.value?.actionsJson || 
 const jobStatus=computed(()=>job.value?.id === current.value?.jobId ? stages[job.value.status] || job.value.status : '')
 const date=value=>new Date(value).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
 function source(value) {try {const u=new URL(value);return u.protocol==='https:' && !u.username && !u.password ? u.href : ''} catch {return ''}}
-let timer, closed=false, pendingId='', pendingDirection='', refreshing=false
-async function refresh(){
-  if(refreshing || closed) return
-  refreshing=true
-  try {
-    const data=await http.get('/market-research',{silent:true})
-    if(closed) return
-    configured.value=data.configured
-    runs.value=data.runs
-    if(current.value?.jobId) job.value=await http.get('/extension/amazon-keyword-batches/'+current.value.jobId,{silent:true})
-  } catch(e){error.value=e.message || '读取任务失败'}
-  finally {refreshing=false}
+const feedback = ref('')
+const refreshError = ref('')
+let timer, closed = false, refreshVersion = 0, refreshing = false
+let pendingId = '', pendingDirection = ''
+
+function requestId() {
+  if (globalThis.crypto.randomUUID) return globalThis.crypto.randomUUID()
+  // randomUUID requires HTTPS, while getRandomValues also works on LAN HTTP.
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
-async function start(){
-  if(busy.value) return
-  busy.value=true
-  error.value=''
-  const text=direction.value.trim(), signature=JSON.stringify([text,revisit.value])
-  if(!pendingId || signature!==pendingDirection){pendingId=crypto.randomUUID();pendingDirection=signature}
+
+async function refresh(manual = false) {
+  if (closed || (refreshing && !manual)) return
+  const version = ++refreshVersion
+  refreshing = true
+  if (manual) feedback.value = '正在刷新任务…'
   try {
-    const run=await http.post('/market-research',{requestId:pendingId,direction:text,revisit:revisit.value},{silent:true})
-    pendingId=''
-    selected.value=run.id
-    await refresh()
-  } catch(e){error.value=e.response?.data?.message || e.message}
-  finally {busy.value=false}
+    const data = await http.get('/market-research', { silent: true })
+    if (closed || version !== refreshVersion) return
+    configured.value = data.configured
+    runs.value = data.runs
+    refreshError.value = ''
+    if (manual) feedback.value = '任务列表已刷新'
+    if (current.value?.jobId) {
+      const result = await http.get('/extension/amazon-keyword-batches/' + current.value.jobId, { silent: true })
+      if (!closed && version === refreshVersion) job.value = result
+    }
+  } catch (e) {
+    if (!closed && version === refreshVersion) {
+      refreshError.value = e.response?.data?.message || e.message || '读取任务失败，请刷新重试'
+      if (manual) feedback.value = ''
+    }
+  } finally {
+    if (version === refreshVersion) refreshing = false
+  }
+}
+
+async function start() {
+  if (busy.value) return
+  busy.value = true
+  feedback.value = ''
+  error.value = ''
+  try {
+    const text = direction.value.trim()
+    const signature = JSON.stringify([text, revisit.value])
+    if (!pendingId || signature !== pendingDirection) {
+      pendingId = requestId()
+      pendingDirection = signature
+    }
+    const run = await http.post('/market-research', {
+      requestId: pendingId, direction: text, revisit: revisit.value
+    }, { silent: true })
+    pendingId = ''
+    if (closed) return
+    ++refreshVersion
+    refreshing = false
+    refreshError.value = ''
+    runs.value = [run, ...runs.value.filter(item => item.id !== run.id)]
+    selected.value = run.id
+    feedback.value = '已提交研究任务，可在下方查看进度'
+  } catch (e) {
+    error.value = e.response?.data?.message || e.message || '启动失败，请重试'
+  } finally {
+    busy.value = false
+  }
 }
 onMounted(()=>{refresh();timer=setInterval(refresh,6000)})
 onUnmounted(()=>{closed=true;clearInterval(timer)})
