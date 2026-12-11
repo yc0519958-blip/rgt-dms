@@ -5,7 +5,7 @@ import java.util.Set;
 
 public class ResearchDispatchCheck {
     static ResearchPlan.Direction direction(String name, boolean trial, String... terms) {
-        return new ResearchPlan.Direction(name, "", "", "", "", "", "", "", "", List.of(terms), trial, "", "");
+        return new ResearchPlan.Direction(name, "", "", "", "", "", "", "", "", List.of(terms), trial, "", "", "REVIEW", "", "");
     }
 
     public static void main(String[] args) {

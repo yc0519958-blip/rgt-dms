@@ -9,7 +9,53 @@ public record ResearchPlan(List<Direction> directions) {
     public record Direction(String name, String need, String demand, String competition,
                             String painPoint, String differentiation, String shipping,
                             String sourceUrl, String observedOn, List<String> keywords, boolean trial,
-                            String communityUrl, String communityInsight) {}
+                            String communityUrl, String communityInsight, String platformStatus,
+                            String platformReason, String policyUrl) {
+        Direction reviewed(boolean eligible, String check, Set<String> sources) {
+            return new Direction(name, need, demand, competition, painPoint, differentiation, shipping,
+                    cited(sourceUrl, sources), observedOn, keywords, eligible, cited(communityUrl, sources),
+                    communityInsight, check.isEmpty() ? platformStatus : "REVIEW",
+                    check.isEmpty() ? platformReason : check, officialPolicy(policyUrl, sources));
+        }
+    }
+
+    private static String cited(String url, Set<String> sources) {
+        return url != null && safeUrl(url) && sources.contains(url) ? url : "";
+    }
+
+    private static String officialPolicy(String url, Set<String> sources) {
+        if (cited(url, sources).isEmpty()) return "";
+        URI uri = URI.create(url);
+        boolean official = Set.of("sell.amazon.com", "sellercentral.amazon.com").contains(uri.getHost().toLowerCase(Locale.ROOT));
+        return official && uri.getPath().length() > 1 ? url : "";
+    }
+
+    /** An unsupported recommendation may be displayed but must never create a collection job. */
+    ResearchPlan reviewWebReply(Set<String> sources, LocalDate today) {
+        if (directions == null || directions.isEmpty() || directions.size() > 10)
+            throw new IllegalArgumentException("方案需要一至十个方向");
+        var reviewed = new ArrayList<Direction>();
+        for (var d : directions) {
+            if (d == null) throw new IllegalArgumentException("方向为空");
+            var policy = officialPolicy(d.policyUrl, sources);
+            boolean eligible = d.trial && "TRIAL_OK".equals(d.platformStatus)
+                    && d.platformReason != null && !d.platformReason.isBlank() && !policy.isEmpty();
+            String check = d.trial && !eligible && "TRIAL_OK".equals(d.platformStatus)
+                    ? "未能核对适用的美国站官方规则和审核说明，已转为观察。" : "";
+            if (eligible) {
+                try {
+                    new ResearchPlan(List.of(d)).trialKeywords(sources, today);
+                } catch (IllegalArgumentException | java.time.DateTimeException e) {
+                    eligible = false;
+                    check = "市场来源、日期或搜索词未通过校验，已转为观察。";
+                }
+            }
+            reviewed.add(d.reviewed(eligible, check, sources));
+        }
+        var result = new ResearchPlan(List.copyOf(reviewed));
+        result.trialKeywords(sources, today);
+        return result;
+    }
 
     public List<String> trialKeywords(Set<String> consulted, LocalDate today) {
         if (directions == null || directions.isEmpty() || directions.size() > 10)
@@ -30,6 +76,7 @@ public record ResearchPlan(List<Direction> directions) {
             if (d.sourceUrl == null || d.sourceUrl.equals(d.communityUrl)) throw new IllegalArgumentException("缺少独立市场依据");
             if (!consulted.contains(d.sourceUrl) || !safeUrl(d.sourceUrl))
                 throw new IllegalArgumentException("试采方向缺少本次检索来源");
+            if (d.observedOn == null) throw new IllegalArgumentException("试采方向缺少观察日期");
             LocalDate observed = LocalDate.parse(d.observedOn);
             if (observed.isAfter(today) || observed.isBefore(today.minusDays(14)))
                 throw new IllegalArgumentException("试采方向证据日期不在最近14天");

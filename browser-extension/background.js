@@ -105,6 +105,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.session?.remove('marketResearch:' + tabId).catch(() => {})
   scheduleAmazonBatchUpdate({ closedTabId: tabId })
 })
 
@@ -231,6 +232,9 @@ async function waitForJobScrape(jobId, timeoutMs) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (['RGT_RESEARCH_OPEN', 'RGT_RESEARCH_SENT', 'RGT_RESEARCH_REPLY'].includes(message?.type)) {
+    return handleResearchMessage(message, _sender, sendResponse)
+  }
   if (!message) return false
   if (message.type === 'RGT_INGEST') {
     ingestOne(message.payload)
@@ -1809,4 +1813,41 @@ async function enrichAsinsFromSearch(payload) {
     errors: errors.slice(0, 5),
     data
   }
+}
+
+// The workbench opens a fresh ChatGPT tab with only the opaque research ID.
+// Keep credentials in the extension and bind subsequent messages to that tab.
+function handleResearchMessage(message, sender, respond) {
+  async function handle() {
+    const url = new URL(sender.url)
+    if (url.origin !== 'https://chatgpt.com' || sender.frameId !== 0 || sender.tab?.id == null) {
+      throw new Error('请从市场选品页打开 ChatGPT')
+    }
+    const slot = 'marketResearch:' + sender.tab.id
+    const stored = (await chrome.storage.session.get(slot))[slot]
+    const supplied = url.pathname === '/' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(message.id || '') && message.id
+    if (message.type === 'RGT_RESEARCH_OPEN') {
+      const id = supplied || stored?.id
+      if (!id) return {}
+      const state = await apiPost('/api/market-research/' + id + '/open', {})
+      if (!state.prompt) {
+        await chrome.storage.session.remove(slot)
+        return { done: true }
+      }
+      const sent = stored?.id === id && stored.sent === true
+      await chrome.storage.session.set({ [slot]: { id, sent } })
+      return { id, prompt: state.prompt, sent }
+    }
+    if (!stored || message.id !== stored.id) throw new Error('研究标签页与任务不匹配')
+    if (message.type === 'RGT_RESEARCH_SENT') {
+      await chrome.storage.session.set({ [slot]: { ...stored, sent: true } })
+      return {}
+    }
+    if (message.reply?.runId !== stored.id) throw new Error('研究回复的编号不匹配')
+    const result = await apiPost('/api/market-research/' + stored.id + '/reply', message.reply)
+    await chrome.storage.session.remove(slot)
+    return { status: result.status }
+  }
+  handle().then(data => respond({ ok: true, ...data }), err => respond({ ok: false, error: err.message }))
+  return true
 }

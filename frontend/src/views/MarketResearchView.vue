@@ -8,7 +8,7 @@
         <input id="market-direction" v-model="direction" maxlength="400" placeholder="例如：适合随身行李的旅行收纳。留空由 AI 自主发现。" />
         <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>美国站 · 最多 10 个方向 · 每词前 5 页</span><button :disabled="busy">{{ busy ? '正在建立…' : '启动选品小组' }}</button></footer>
       </form>
-      <p v-if="configured === false" class="notice">服务端配置 OPENAI_API_KEY 后可启动联网研究。已有任务仍可查看。</p>
+      <p>通过已登录的 ChatGPT 网页分析。请启用新版 RGT 扩展，在扩展设置中连接当前系统。</p>
       <p v-if="feedback" role="status">{{ feedback }}</p>
       <p v-if="refreshError" role="alert" class="notice">{{ refreshError }}</p>
       <p v-if="error" role="alert" class="notice">{{ error }}</p>
@@ -24,7 +24,7 @@
           <div class="heading"><div><small>{{ labels[current.status] }}</small><h2>{{ current.direction || '自主发现方向' }}</h2></div>
             <router-link v-if="current.jobId" to="/crawl">查看采集台 →</router-link></div>
           <p v-if="current.error" class="notice">{{ current.error }}</p>
-          <p v-if="current.status === 'QUEUED' || current.status === 'RESEARCHING'">后台将核对市场需求、竞争与买家痛点。可关闭页面，稍后回来查看。</p>
+          <p v-if="current.status === 'QUEUED' || current.status === 'RESEARCHING'">请保留研究对话页，扩展会读取回答并回传。如果对话页没有 RGT 市场选品提示，请先加载新版扩展。若标签页未打开或已关闭，<a :href="chatUrl(current.id)" target="_blank" rel="noopener noreferrer">重新打开 ChatGPT 研究</a>。</p>
           <p v-if="current.jobId">采集任务 #{{ current.jobId }} · {{ jobStatus || '查询状态中' }}。点击搜索词查看该词在候选库中的商品。</p>
           <p v-if="actions.skipped?.length">已跳过的方向或重复词：{{ actions.skipped.join("、") }}</p>
           <p v-if="actions.terms?.length">实际派单 {{ actions.terms.length }} 个词</p>
@@ -34,6 +34,8 @@
               <template v-for="[field,title] in fields" :key="field"><dt>{{ title }}</dt><dd>{{ item[field] }}</dd></template>
             </dl>
             <a v-if="source(item.sourceUrl)" :href="source(item.sourceUrl)" target="_blank" rel="noopener noreferrer">{{ item.observedOn }} · 查看市场依据 ↗</a>
+            <p v-if="item.platformStatus">美国站核查 · {{ policyLabels[item.platformStatus] || '待核实' }}。{{ item.platformReason }}</p>
+            <a v-if="source(item.policyUrl)" :href="source(item.policyUrl)" target="_blank" rel="noopener noreferrer">查看平台规则 ↗</a>
             <a v-if="source(item.communityUrl)" :href="source(item.communityUrl)" target="_blank" rel="noopener noreferrer">社区依据：{{ item.communityInsight }} ↗</a>
             <p v-if="actions.outcomes?.[index] && item.keywords?.length">建议搜索词：{{ item.keywords.join('、') }}</p>
             <div class="terms"><router-link v-for="term in (actions.outcomes?.[index]?.terms ?? item.keywords)" :key="term" :to="{path:'/candidate-data',query:{platform:'AMAZON',keyword:term}}">{{ term }}</router-link></div>
@@ -47,8 +49,9 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import http from '../api/http'
-const revisit=ref(false), direction=ref(''), runs=ref([]), selected=ref(''), configured=ref(null), busy=ref(false), error=ref(''), job=ref(null)
-const labels={QUEUED:'待研究',RESEARCHING:'联网研究中',OBSERVE:'仅观察',DISPATCHED:'已派采集',FAILED:'任务失败'}
+const revisit=ref(false), direction=ref(''), runs=ref([]), selected=ref(''), busy=ref(false), error=ref(''), job=ref(null)
+const labels={QUEUED:'等待打开 ChatGPT',RESEARCHING:'等待网页研究结果',OBSERVE:'仅观察',DISPATCHED:'已派采集',FAILED:'任务失败'}
+const policyLabels = { TRIAL_OK: '建议试采', REVIEW: '需人工核查', EXCLUDE: '排除' }
 const outcomeLabels = { DISPATCHED: '已派试采', OBSERVE: '观察方向', DIRECTION_USED: '方向已用，本次跳过', NO_NEW_TERMS: '搜索词均已使用' }
 const stages={PENDING:'等待扩展领取',CLAIMED:'已领取',RUNNING:'正在采集',PAUSED:'已暂停',SUCCESS:'已完成',COMPLETED:'已完成',FAILED:'采集失败'}
 const fields=[['demand','需求证据'],['competition','市场竞争'],['painPoint','买家痛点'],['differentiation','购买理由'],['shipping','直发核查']]
@@ -81,7 +84,6 @@ async function refresh(manual = false) {
   try {
     const data = await http.get('/market-research', { silent: true })
     if (closed || version !== refreshVersion) return
-    configured.value = data.configured
     runs.value = data.runs
     refreshError.value = ''
     if (manual) feedback.value = '任务列表已刷新'
@@ -99,12 +101,19 @@ async function refresh(manual = false) {
   }
 }
 
+function chatUrl(id) {
+  return 'https://chatgpt.com/#rgt-research=' + encodeURIComponent(id)
+}
+
 async function start() {
   if (busy.value) return
   busy.value = true
   feedback.value = ''
   error.value = ''
+  let tab
   try {
+    tab = window.open('about:blank', '_blank')
+    if (tab) tab.opener = null
     const text = direction.value.trim()
     const signature = JSON.stringify([text, revisit.value])
     if (!pendingId || signature !== pendingDirection) {
@@ -115,14 +124,18 @@ async function start() {
       requestId: pendingId, direction: text, revisit: revisit.value
     }, { silent: true })
     pendingId = ''
+    if (['QUEUED', 'RESEARCHING'].includes(run.status) && tab && !tab.closed) {
+      tab.location.replace(chatUrl(run.id))
+    } else if (tab && !tab.closed) tab.close()
     if (closed) return
     ++refreshVersion
     refreshing = false
     refreshError.value = ''
     runs.value = [run, ...runs.value.filter(item => item.id !== run.id)]
     selected.value = run.id
-    feedback.value = '已提交研究任务，可在下方查看进度'
+    feedback.value = tab ? '已建立研究任务，可在下方查看进度' : '浏览器拦截了弹窗，请点击下方链接打开 ChatGPT'
   } catch (e) {
+    if (tab && !tab.closed) tab.close()
     error.value = e.response?.data?.message || e.message || '启动失败，请重试'
   } finally {
     busy.value = false

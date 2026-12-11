@@ -5,7 +5,7 @@ public class ResearchPlanCheck {
   static final LocalDate TODAY = LocalDate.of(2026,12,11);
   static final String URL = "https://example.com/market";
   static ResearchPlan plan(String date, List<String> terms, boolean trial) {
-    return new ResearchPlan(List.of(new ResearchPlan.Direction("direction","need","demand","competition","pain","difference","shipping",URL,date,terms,trial,"","")));
+    return new ResearchPlan(List.of(new ResearchPlan.Direction("direction","need","demand","competition","pain","difference","shipping",URL,date,terms,trial,"","","REVIEW","","")));
   }
   static void reject(Runnable action) {
     try { action.run(); } catch (IllegalArgumentException expected) { return; }

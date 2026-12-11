@@ -7,9 +7,9 @@ import { webcrypto } from 'node:crypto'
 const view = readFileSync(new URL('../frontend/src/views/MarketResearchView.vue', import.meta.url), 'utf8')
 const script = view.split('<script setup>')[1].split('</script>')[0].replace(/^import .*$/gm, '')
 
-function mount(http, crypto = { getRandomValues: bytes => webcrypto.getRandomValues(bytes) }) {
+function mount(http, crypto = { getRandomValues: bytes => webcrypto.getRandomValues(bytes) }, open = () => null) {
   return vm.runInNewContext(script + '\n;({ start, refresh, busy, error, current })', {
-    http, crypto, ref: value => ({ value }), computed: read => ({ get value() { return read() } }),
+    window: { open }, http, crypto, ref: value => ({ value }), computed: read => ({ get value() { return read() } }),
     onMounted() {}, onUnmounted() {}
   })
 }
@@ -35,11 +35,11 @@ test('a failed submission displays the server message and retries with the same 
   const ids = []
   const page = mount({ post: async (_, body) => {
     ids.push(body.requestId)
-    if (ids.length === 1) throw { response: { data: { message: '后台需设置 OPENAI_API_KEY 后启动研究' } } }
+    if (ids.length === 1) throw { response: { data: { message: '研究任务建立失败' } } }
     return { id: body.requestId }
   } })
   await page.start()
-  assert.match(page.error.value, /OPENAI_API_KEY/)
+  assert.match(page.error.value, /研究任务建立失败/)
   assert.equal(page.busy.value, false)
   await page.start()
   assert.equal(ids[0], ids[1])
@@ -51,4 +51,14 @@ test('request id failure releases the start button and displays the error', asyn
   await page.start()
   assert.equal(page.busy.value, false)
   assert.equal(page.error.value, 'random unavailable')
+})
+
+test('opens the ChatGPT website for the saved run and keeps credentials out of the URL', async () => {
+  let navigated
+  const tab = { opener: {}, location: { replace(url) { navigated = url } } }
+  const page = mount({ post: async (_, body) => ({ id: body.requestId, status: 'QUEUED' }) },
+    undefined, () => tab)
+  await page.start()
+  assert.equal(tab.opener, null)
+  assert.equal(navigated, 'https://chatgpt.com/#rgt-research=' + page.current.value.id)
 })
