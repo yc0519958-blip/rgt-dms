@@ -61,10 +61,10 @@
     if (!data || data.source !== 'RGT_DMS') return
 
     if (autorunCommands.has(data.type)) {
-      const { type, requestId, runId, ids, rows, cols, token, batchId, items, conversationUrl } = data
+      const { type, requestId, runId, ids, groups, keywordReview, rows, cols, token, batchId, items, conversationUrl } = data
       const ack = (payload) => ackToPage('RGT_AUTORUN_ACK', requestId, payload)
       try {
-        chrome.runtime.sendMessage({ type, runId, ids, rows, cols, token, batchId, items, conversationUrl }, (response) => {
+        chrome.runtime.sendMessage({ type, runId, ids, groups, keywordReview, rows, cols, token, batchId, items, conversationUrl }, (response) => {
           const error = chrome.runtime.lastError
           ack(error ? { ok: false, error: error.message } : response || { ok: false, error: '扩展未返回选品状态' })
         })

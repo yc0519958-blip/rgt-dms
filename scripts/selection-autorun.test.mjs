@@ -780,3 +780,83 @@ test(`end-to-end: ${firstCount + secondCount} candidates, keyword groups, render
   assert.equal(h.dispatches.length, cursors.length)
 })
 }
+
+test('keyword review compares winners from sheets 1 and 7 and commits only the final winner after restart', async () => {
+  const h = makeHarness()
+  h.enableV2()
+  const groups = [{ keyword: 'coasters', ids: ids(120) }, { keyword: 'lamps', ids: [121] }]
+  // Drive the production content-script bridge, including its field allowlist.
+  let onPageMessage
+  let acknowledge
+  const ack = new Promise(resolve => { acknowledge = resolve })
+  const window = {
+    location: {origin: 'http://localhost:5173'},
+    addEventListener(type, fn) { if (type === 'message') onPageMessage = fn },
+    postMessage(msg) { if (msg.type === 'RGT_AUTORUN_ACK') acknowledge(msg) }
+  }
+  const runtime = { id:'test-extension', onMessage:event(), sendMessage(msg, callback) {
+    h.dmsMessage('START', msg).then(callback)
+  } }
+  vm.runInNewContext(readFileSync(new URL('content/dms-bridge.js', extension), 'utf8'), {
+    window, chrome: {runtime}, document: {documentElement: {dataset:{}}}
+  })
+  onPageMessage({ source:window, origin:window.location.origin, data: {
+    source:'RGT_DMS', type:'RGT_AUTORUN_START', ids:ids(121), groups, keywordReview:true,
+    rows:3, cols:6, token:bearer
+  } })
+  assert.equal((await ack).ok, true)
+  const apply = async (task, gradeFor) => {
+    const items = task.expectedIds.map((id,i) => ({
+      id, index: i + 1, grade: id === 18 ? 'CONDITIONAL' : gradeFor(id),
+      note: id === 1 && task.expectedIds.length === 2 ? '同款，保留 RG-0000120' : '逐格观察'
+    }))
+    const res = await h.selection('APPLY', { payload: { batchId: task.batchId, items } })
+    assert.equal(res.ok, true, res.error)
+  }
+  for (let cursor = 0; cursor < 120; cursor += 18) {
+    await waiting(h, cursor)
+    await apply((await h.selection('GET_TASK')).task, id => [1,120].includes(id) ? 'QUALIFIED' : 'DISQUALIFIED')
+    assert.equal(h.requests.apply.length, 0, 'initial grades must remain provisional')
+  }
+  await waiting(h, 120)
+  h.startWorker({ clearSession: true })
+  h.fireAlarm()
+  const {task} = await h.selection('GET_TASK')
+  assert.deepEqual(task.expectedIds, [1,120])
+  assert.match(task.prompt, /同款复核/)
+  assert.match(task.prompt, /coasters/)
+  h.simulateLostApplyResponse()
+  await apply(task, id => id === 120 ? 'QUALIFIED' : 'DISQUALIFIED')
+  // A simulated alarm wakes a delayed final-write retry.
+  await h.eventually(async () => {
+    const run = await h.status()
+    if (run.error) h.fireAlarm()
+    return run.keyword === 'lamps' && run.status === 'waiting' && !run.reviewPhase
+  }, 'next independent keyword')
+  const writes = new Map(h.requests.apply.map(r => [r.batchId,r.items]))
+  const rows = [...writes.values()].flat()
+  assert.equal(rows.length, 120)
+  assert.deepEqual(rows.filter(i => i.grade === 'QUALIFIED').map(i => i.id), [120])
+  assert.match(rows.find(i => i.id === 1).note, /RG-0000120/)
+  assert.equal((await h.status()).updated, 120)
+  await apply((await h.selection('GET_TASK')).task, () => 'QUALIFIED')
+  assert.equal((await h.status()).status, 'completed')
+})
+
+test('large keyword comparison plan shows every pair of survivors together', () => {
+  const source = readFileSync(new URL('selection-autorun.js', extension), 'utf8')
+  const context = vm.createContext({})
+  vm.runInContext(source.slice(source.indexOf('function planKeywordComparisons'), source.indexOf('async function stageKeywordResult')), context)
+  const review = { batches: [ids(18), ids(18).map(i => i+18), [37]].map(group => ({
+    items: group.map(id => ({id,grade:'QUALIFIED'}))
+  })) }
+  context.planKeywordComparisons({review})
+  const pairs = new Set()
+  while (review.phase === 'compare') {
+    const group = context.comparisonIds(review)
+    assert(group.length <= 18)
+    for (const a of group) for (const b of group) if (a < b) pairs.add(a + ',' + b)
+    context.advanceComparison(review, new Set())
+  }
+  assert.equal(pairs.size, 37 * 36 / 2)
+})

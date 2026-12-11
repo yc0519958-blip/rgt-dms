@@ -1907,6 +1907,7 @@
           finish({
           ok: true,
             updated: response.data.updated,
+            staged: response.data.staged === true,
             paused: !!response.paused,
             completed: !!response.completed
           })
@@ -1969,7 +1970,8 @@
         recordSubmission(task, 'applied')
         clearRefreshedForTask(task)
         if (result.paused) setSelectionPausedLocal(true)
-        applySuccessStatus(result.updated, count, result.completed)
+        if (result.staged) setStatus('已暂存本张评级，整组选品复核后回写。', true)
+        else applySuccessStatus(result.updated, count, result.completed)
         return
       }
       if (!result.retryable || attempt === retryDelays.length) {

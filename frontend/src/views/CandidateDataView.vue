@@ -354,7 +354,10 @@
             {{ group.keyword }} · {{ group.processed }}/{{ group.total }} 件 · {{ group.matrices }} 张
           </div>
         </div>
-        <p v-if="autoRunActive" class="matrix-status">
+        <p v-if="autoRunActive && autoRun.reviewPhase" class="matrix-status">
+          {{ autoRun.reviewKeyword }} · {{ { collect: '逐张暂选', compare: '跨图同款复核', commit: '正在回写整组最终评级' }[autoRun.reviewPhase] }}
+        </p>
+        <p v-else-if="autoRunActive" class="matrix-status">
           <span v-if="autoRun.keyword">当前关键词：{{ autoRun.keyword }} · </span>
           第 {{ autoRunGroup }} / {{ autoRunGroups }} 组<span v-if="autoRun.batchId"> · {{ autoRun.batchId }}</span>
           <template v-if="autoRun.status === 'paused' && autoRun.inFlight">。本组仍可完成回写，下一组等待继续。</template>
@@ -884,7 +887,7 @@ async function startAutoRun(upgrade = null) {
     }
     const groups = upgrade ? undefined : await http.post('/candidate-data/selection/keyword-groups', { ids, keywords }, { silent: true })
     const started = await controlAutoRun('START', {
-      ids, groups, rows, cols, token: auth.token, batchId: upgrade?.batchId, conversationUrl
+      ids, groups, rows, cols, keywordReview: !upgrade, token: auth.token, batchId: upgrade?.batchId, conversationUrl
     }, true)
     if (started && upgrade) removeUpgradeQueue()
     if (!disposed && autoRunActive.value) autoRunVisible.value = true
