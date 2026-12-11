@@ -49,3 +49,29 @@ for (const cancel of [false, true]) {
     assert.equal(messages.includes('RGT_RESEARCH_SENT'), !cancel)
   })
 }
+
+test('recovers a matching finished reply on an existing conversation without author wrappers', async () => {
+  const results = []
+  const expected = { runId: id, directions: [{ name: 'storage' }] }
+  const source = 'https://fyndiq.se/kategori/forvaring/'
+  const container = { querySelectorAll: selector => selector === 'pre' ? [pre] : [{ href: source, closest: () => null }] }
+  const pre = {
+    textContent: JSON.stringify(expected), querySelector: () => null,
+    closest: selector => selector.startsWith('form') ? null : container
+  }
+  const node = () => ({ style: {}, append() {}, setAttribute() {} })
+  const document = {
+    body: node(), createElement: node, querySelector: () => null,
+    querySelectorAll: selector => selector === 'main pre' ? [pre] : []
+  }
+  const sendMessage = async message => {
+    if (message.type.endsWith('_OPEN')) return { ok: true, id, prompt, sent: true }
+    if (message.type.endsWith('_REPLY')) results.push(message.reply)
+    return { ok: true, status: 'RESEARCHING' }
+  }
+  await vm.runInNewContext(script, { location: { hash: '#rgt-research=' + id, pathname: '/c/abc', href: 'https://chatgpt.com/c/abc', origin: 'https://chatgpt.com' },
+    chrome: { runtime: { sendMessage } }, URL, document, setTimeout(fn) { fn() }
+  })
+  assert.equal(results.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(results[0])), { ...expected, sources: [source] })
+})

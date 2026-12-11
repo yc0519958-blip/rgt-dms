@@ -10,6 +10,8 @@ public class ResearchRun {
     @Id private String id;
     @Version private Long version;
     @Column(length=400) private String direction;
+    @Enumerated(EnumType.STRING) private ResearchMode mode;
+    private String webStage;
     private String status;
     private Instant createdAt;
     private Instant startedAt;

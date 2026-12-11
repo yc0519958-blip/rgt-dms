@@ -60,6 +60,26 @@
     return (user < 0 ? next : next.slice(0, user)).filter(el => el.dataset.messageAuthorRole === 'assistant').at(-1)
   }
 
+  // Some ChatGPT workspaces render code blocks without the author-role wrapper.
+  // Use the UUID inside an answer's JSON to recover even when the user turn is virtualized.
+  function submittedAnswer() {
+    const turn = replyToTask()
+    if (turn) {
+      const result = readReply(turn)
+      if (result) return result
+    }
+    for (const pre of [...document.querySelectorAll('main pre')].reverse()) {
+      if (pre.closest('form, aside, [contenteditable="true"], [data-message-author-role="user"]')) continue
+      if (!pre.textContent.includes(task.id)) continue
+      const container = pre.closest('[data-message-author-role="assistant"], article, [data-testid^="conversation-turn"]') || pre.parentElement
+      if (container) {
+        const result = readReply(container)
+        if (result) return result
+      }
+    }
+    return null
+  }
+
   function readReply(turn) {
     const blocks = [...turn.querySelectorAll('pre')].reverse().map(el => (el.querySelector('code') || el).textContent.trim())
     if (!blocks.length) {
@@ -104,7 +124,7 @@
     const normalize = value => value.trim().replace(/\s+/g, ' ')
     while (Date.now() < deadline) {
       if (!await stillActive()) return false
-      if (taskTurn()) {
+      if (taskTurn() || submittedAnswer() || (clicked && /^\/c\//.test(location.pathname))) {
         await send('SENT', { id: task.id })
         return true
       }
@@ -159,15 +179,15 @@
         offerPrompt()
         if (!await submit()) return
       }
+      await send('PROGRESS', { id: task.id, stage: 'WAIT_REPLY' })
       status('等待本次研究的完整回复；若输入框仍有研究草稿，请点击发送')
       const deadline = Date.now() + 12 * 60000
       let previous = ''
       while (Date.now() < deadline) {
         await sleep(1100)
         if (!await stillActive()) return
-        const turn = replyToTask()
-        if (!turn || document.querySelector('[data-testid="stop-button"],button[aria-label="Stop streaming"]')) continue
-        const result = readReply(turn)
+        if (document.querySelector('[data-testid="stop-button"],button[aria-label="Stop streaming"]')) continue
+        const result = submittedAnswer()
         if (!result) continue
         const snapshot = JSON.stringify(result)
         if (previous !== snapshot) { previous = snapshot; continue }
@@ -177,6 +197,7 @@
       }
       throw new Error('尚未收到含任务编号的完整 JSON。检查原对话，或从工作台重新打开研究')
     } catch (e) {
+      if (task?.id) await send('PROGRESS', { id: task.id, stage: 'RECOVERY' }).catch(() => {})
       if (launchId || task?.id) status(e.message, true)
     } finally { busy = false }
   }

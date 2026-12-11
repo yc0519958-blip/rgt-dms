@@ -1,12 +1,18 @@
 <template>
   <main class="research">
-    <header><div><small>商品研究 / 美国站</small><h1>市场选品</h1></div><button class="quiet" @click="refresh(true)">刷新任务</button></header>
+    <header><div><small>商品研究</small><h1>市场选品</h1></div><button class="quiet" @click="refresh(true)">刷新任务</button></header>
     <section class="brief">
-      <div><h2>下一批，找什么产品？</h2><p>按购买需求发现机会，附上依据，再按关键词试采。</p></div>
+      <div><h2>下一批，找什么产品？</h2><p>选品小组按目标市场调查需求、核算直发条件，再分配找款任务。</p></div>
       <form @submit.prevent="start">
-        <label for="market-direction">研究方向 <span>可选</span></label>
-        <input id="market-direction" v-model="direction" maxlength="400" placeholder="例如：适合随身行李的旅行收纳。留空由 AI 自主发现。" />
-        <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>美国站 · 最多 10 个方向 · 每词前 5 页</span><button :disabled="busy">{{ busy ? '正在建立…' : '启动选品小组' }}</button></footer>
+        <label for="entry">研究模式</label>
+        <select id="entry" v-model="entry"><option value="FYNDIQ">Fyndiq 瑞典优先</option><option value="US">美国热卖发现</option><option value="FOCUS">指定方向深挖</option></select>
+        <template v-if="entry !== 'FYNDIQ'">
+          <label for="destination">销售市场</label>
+          <select id="destination" v-model="destination"><option value="US">美国站</option><option value="FYNDIQ">Fyndiq 瑞典站</option></select>
+        </template>
+        <label for="market-direction">研究方向 <span>{{ entry === 'FOCUS' ? '必填' : '可选' }}</span></label>
+        <input id="market-direction" v-model="direction" :required="entry === 'FOCUS'" maxlength="400" placeholder="例如：适合随身行李的旅行收纳。留空由 AI 自主发现。" />
+        <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>Amazon US 找款 · 每词第 1–5 页</span><button :disabled="busy">{{ busy ? '正在建立…' : '启动选品小组' }}</button></footer>
       </form>
       <p>通过已登录的 ChatGPT 网页分析。请启用新版 RGT 扩展，在扩展设置中连接当前系统。</p>
       <p v-if="feedback" role="status">{{ feedback }}</p>
@@ -16,30 +22,46 @@
     <div class="workspace">
       <aside><h2>研究任务</h2><p v-if="!runs.length">暂无任务</p>
         <button v-for="run in runs" :key="run.id" class="history" :class="{active:run.id === current?.id}" @click="selected = run.id">
-          <strong>{{ run.direction || '自主发现方向' }}</strong><small>{{ date(run.createdAt) }} · {{ labels[run.status] }}</small>
+          <strong>{{ market(run) }} · {{ title(run) }}</strong><small>{{ date(run.createdAt) }} · {{ stage(run) }}</small>
         </button>
       </aside>
       <section class="results" aria-live="polite">
         <template v-if="current">
-          <div class="heading"><div><small>{{ labels[current.status] }}</small><h2>{{ current.direction || '自主发现方向' }}</h2></div>
+          <div class="heading"><div><small>{{ stage(current) }} · {{ modeLabels[current.mode || 'US'] }}</small><h2>{{ market(current) }} · {{ title(current) }}</h2></div>
             <button v-if="['QUEUED', 'RESEARCHING'].includes(current.status)" class="quiet" :disabled="cancelling" @click="cancelRun(current.id)">取消研究任务</button>
             <router-link v-if="current.jobId" to="/crawl">查看采集台 →</router-link></div>
+          <small>任务编号 {{ current.id }}</small>
+          <p v-if="cards.length">共 {{ cards.length }} 个方向 · 试采 {{ countOutcome('DISPATCHED') }} · 观察 {{ countOutcome('OBSERVE') }} · 排除 {{ countOutcome('EXCLUDE') }} · 实际派单 {{ actions.terms?.length || 0 }} 个词</p>
           <p v-if="current.error" class="notice">{{ current.error }}</p>
           <p v-if="current.status === 'QUEUED' || current.status === 'RESEARCHING'">请保留研究对话页，扩展会读取回答并回传。如果对话页没有 RGT 市场选品提示，请先加载新版扩展。若标签页未打开或已关闭，<a :href="chatUrl(current.id)" target="_blank" rel="noopener noreferrer">重新打开 ChatGPT 研究</a>。</p>
+          <ResearchRecovery v-if="['QUEUED','RESEARCHING'].includes(current.status)" :key="current.id" :id="current.id" @saved="updateRun" />
           <p v-if="current.jobId">采集任务 #{{ current.jobId }} · {{ jobStatus || '查询状态中' }}。点击搜索词查看该词在候选库中的商品。</p>
           <p v-if="actions.skipped?.length">已跳过的方向或重复词：{{ actions.skipped.join("、") }}</p>
-          <p v-if="actions.terms?.length">实际派单 {{ actions.terms.length }} 个词</p>
+
           <article v-for="(item, index) in cards" :key="index">
-            <div class="heading"><h3>{{ item.name }}</h3><b>{{ outcomeLabels[actions.outcomes?.[index]?.status] || (item.trial ? '建议试采' : '观察方向') }}</b></div>
-            <p>{{ item.need }}</p><dl>
+            <div class="heading"><h3>{{ item.name }}</h3><b>{{ outcomeLabels[outcomeAt(index)] || (item.trial ? '建议试采' : '观察方向') }}</b></div>
+            <p>{{ item.need }}</p>
+            <p v-if="item.findings?.nextAction"><strong>组长决定</strong> · {{ item.findings.nextAction }}</p>
+            <p v-if="item.findings?.objection"><strong>主要异议</strong> · {{ item.findings.objection }}</p>
+            <p v-if="item.findings?.localKeywords?.length">瑞典语核查词 · {{ item.findings.localKeywords.join('、') }}</p>
+            <p v-if="item.keywords?.length">英文参考词 · {{ item.keywords.join('、') }}</p>
+            <div v-if="actions.outcomes?.[index]?.terms?.length" class="terms">已派词
+              <router-link v-for="term in actions.outcomes[index].terms" :key="term" :to="{path:'/candidate-data',query:{platform:'AMAZON',keyword:term}}">{{ term }}</router-link>
+            </div>
+            <button v-if="job?.id === current.jobId && job?.status === 'COMPLETED' && actions.outcomes?.[index]?.terms?.length" class="quiet" :disabled="checking" @click="reviewTrial(current, item, actions.outcomes[index].terms)">查看试采成效并准备扩词</button>
+            <details><summary>查看小组调查与依据</summary>
+            <p v-if="item.findings?.assignment">调查分工 · {{ item.findings.assignment }}</p>
+            <p v-if="item.findings?.economics">运营核算 · {{ verdictLabels[item.findings.economicsVerdict] }} · {{ item.findings.economics }}</p>
+            <p v-if="item.findings?.shippingVerdict">物流意见 · {{ verdictLabels[item.findings.shippingVerdict] }}</p>
+            <dl>
               <template v-for="[field,title] in fields" :key="field"><dt>{{ title }}</dt><dd>{{ item[field] }}</dd></template>
             </dl>
             <a v-if="source(item.sourceUrl)" :href="source(item.sourceUrl)" target="_blank" rel="noopener noreferrer">{{ item.observedOn }} · 查看市场依据 ↗</a>
-            <p v-if="item.platformStatus">美国站核查 · {{ policyLabels[item.platformStatus] || '待核实' }}。{{ item.platformReason }}</p>
+            <p v-if="item.platformStatus">{{ market(current) }}核查 · {{ policyLabels[item.platformStatus] || '待核实' }}。{{ item.platformReason }}</p>
             <a v-if="source(item.policyUrl)" :href="source(item.policyUrl)" target="_blank" rel="noopener noreferrer">查看平台规则 ↗</a>
             <a v-if="source(item.communityUrl)" :href="source(item.communityUrl)" target="_blank" rel="noopener noreferrer">社区依据：{{ item.communityInsight }} ↗</a>
-            <p v-if="actions.outcomes?.[index] && item.keywords?.length">建议搜索词：{{ item.keywords.join('、') }}</p>
-            <div class="terms"><router-link v-for="term in (actions.outcomes?.[index]?.terms ?? item.keywords)" :key="term" :to="{path:'/candidate-data',query:{platform:'AMAZON',keyword:term}}">{{ term }}</router-link></div>
+            <a v-if="source(item.findings?.usSourceUrl)" :href="source(item.findings.usSourceUrl)" target="_blank" rel="noopener noreferrer">美国市场依据 ↗</a>
+            </details>
           </article>
         </template>
         <template v-else><h2>机会评估</h2><ol><li><strong>确认需求</strong><p>保存带日期的市场信号，明确买家使用场景。</p></li><li><strong>找到购买理由</strong><p>比较替代品、用户反馈和可改善的具体细节。</p></li><li><strong>小批量验证</strong><p>核查无品牌与中国直发适配性，再采集候选。</p></li></ol></template>
@@ -50,11 +72,64 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import http from '../api/http'
+import ResearchRecovery from './ResearchRecovery.vue'
+const entry = ref('FYNDIQ'), destination = ref('US'), checking = ref(false)
+const modeLabels = { FYNDIQ: '当地优先', US: '美国热卖发现', US_TO_FYNDIQ: '美国发现 · 瑞典验证', FOCUS_FYNDIQ: '指定方向深挖', FOCUS_US: '指定方向深挖' }
+function selectedMode() {
+  if (entry.value === 'FOCUS') return 'FOCUS_' + destination.value
+  if (entry.value === 'US' && destination.value === 'FYNDIQ') return 'US_TO_FYNDIQ'
+  return entry.value
+}
+function outcomeAt(index) {
+  const stored = actions.value.outcomes?.[index]?.status
+  if (cards.value[index]?.platformStatus === 'EXCLUDE') return 'EXCLUDE'
+  return stored
+}
+function market(run) { return run.mode?.includes('FYNDIQ') ? 'Fyndiq 瑞典' : '美国站' }
+function title(run) {
+  if (run.direction) return run.direction
+  try { return JSON.parse(run.planJson).directions[0].name } catch { return '自主发现方向' }
+}
+function stage(run) {
+  const web = { WAIT_SEND: '等待发送', WAIT_REPLY: '小组研究中', RECOVERY: '需恢复结果' }
+  return run.status === 'RESEARCHING' && web[run.webStage] || labels[run.status]
+}
+function countOutcome(status) { return cards.value.filter((_, i) => outcomeAt(i) === status).length }
+function updateRun(run) {
+  ++refreshVersion
+  refreshing = false
+  runs.value = runs.value.map(item => item.id === run.id ? run : item)
+}
+async function reviewTrial(run, item, terms) {
+  if (checking.value) return
+  checking.value = true
+  error.value = ''
+  try {
+    const all = new Set()
+    let matches = 0
+    for (const keyword of terms) {
+      const ids = await http.get('/candidate-data/selection/ids', { params: { keyword, grade: 'QUALIFIED', platform: 'AMAZON' }, silent: true })
+      ids.forEach(id => all.add(id))
+      matches += ids.length
+    }
+    if (closed || run.id !== current.value?.id) return
+    const evidence = '候选库同词已达标 ' + all.size + ' 件（跨词重复命中 ' + (matches - all.size) + ' 次）'
+    if (all.size < 2) { feedback.value = evidence + '。请先完成候选评级，再评估扩词。'; return }
+    entry.value = 'FOCUS'
+    destination.value = run.mode?.includes('FYNDIQ') ? 'FYNDIQ' : 'US'
+    revisit.value = true
+    direction.value = ('扩词：' + item.name + '。' + evidence + '。按已验证的购买意图扩展新词，排除历史搜索词。来源任务 ' + run.id).slice(0, 400)
+    feedback.value = evidence + '。已填入扩词研究，可核对后启动。'
+    document.getElementById('market-direction')?.focus()
+  } catch (e) { error.value = e.response?.data?.message || e.message || '读取候选结果失败' }
+  finally { checking.value = false }
+}
 const revisit=ref(false), direction=ref(''), runs=ref([]), selected=ref(''), busy=ref(false), error=ref(''), job=ref(null)
 const cancelling = ref(false)
-const labels={CANCELLED:'已取消',QUEUED:'等待打开 ChatGPT',RESEARCHING:'等待网页研究结果',OBSERVE:'仅观察',DISPATCHED:'已派采集',FAILED:'任务失败'}
+const labels={CANCELLED:'已取消',QUEUED:'等待打开 ChatGPT',RESEARCHING:'等待网页研究结果',OBSERVE:'结果已保存',DISPATCHED:'已派采集',FAILED:'任务失败'}
+const verdictLabels = { PASS: '通过', REVIEW: '待核查', EXCLUDE: '排除' }
 const policyLabels = { TRIAL_OK: '建议试采', REVIEW: '需人工核查', EXCLUDE: '排除' }
-const outcomeLabels = { DISPATCHED: '已派试采', OBSERVE: '观察方向', DIRECTION_USED: '方向已用，本次跳过', NO_NEW_TERMS: '搜索词均已使用' }
+const outcomeLabels = { EXCLUDE: '已排除', DISPATCHED: '已派试采', OBSERVE: '观察方向', DIRECTION_USED: '方向已用，本次跳过', NO_NEW_TERMS: '搜索词均已使用' }
 const stages={PENDING:'等待扩展领取',CLAIMED:'已领取',RUNNING:'正在采集',PAUSED:'已暂停',SUCCESS:'已完成',COMPLETED:'已完成',FAILED:'采集失败'}
 const fields=[['demand','需求证据'],['competition','市场竞争'],['painPoint','买家痛点'],['differentiation','购买理由'],['shipping','直发核查']]
 const current=computed(()=>runs.value.find(r=>r.id===selected.value) || runs.value[0])
@@ -134,13 +209,13 @@ async function start() {
     tab = window.open('about:blank', '_blank')
     if (tab) tab.opener = null
     const text = direction.value.trim()
-    const signature = JSON.stringify([text, revisit.value])
+    const signature = JSON.stringify([text, revisit.value, selectedMode()])
     if (!pendingId || signature !== pendingDirection) {
       pendingId = requestId()
       pendingDirection = signature
     }
     const run = await http.post('/market-research', {
-      requestId: pendingId, direction: text, revisit: revisit.value
+      requestId: pendingId, direction: text, revisit: revisit.value, mode: selectedMode()
     }, { silent: true })
     pendingId = ''
     if (['QUEUED', 'RESEARCHING'].includes(run.status) && tab && !tab.closed) {
@@ -173,7 +248,7 @@ button:disabled{opacity:.55;cursor:default}.quiet{color:#38534c;background:#eaf2
 .brief,aside,.results{border:1px solid #d6e1de;background:white;border-radius:12px;padding:20px}
 .brief{margin:16px 0;background:linear-gradient(110deg,#edf5f1,#fff);border-top:3px solid #217762}
 form{margin-top:14px}label{display:block;font-size:14px;font-weight:600}
-input{box-sizing:border-box;width:100%;margin:7px 0 12px;padding:11px 12px;border:1px solid #adc2b9;border-radius:6px;font:inherit}
+details{margin-top:12px}summary{cursor:pointer;color:#146455}.terms{align-items:center;margin-bottom:12px}select,input{box-sizing:border-box;width:100%;margin:7px 0 12px;padding:11px 12px;border:1px solid #adc2b9;border-radius:6px;font:inherit}
 .workspace{display:grid;grid-template-columns:minmax(180px,26%) 1fr;gap:14px}.history{display:grid;gap:4px;text-align:left;width:100%;background:transparent;color:inherit;margin-top:8px;overflow-wrap:anywhere}.active{background:#edf5f1}
 article{padding:16px 0;border-top:1px solid #dce5e2;margin-top:12px}dl{display:grid;grid-template-columns:78px 1fr;gap:8px;font-size:14px;line-height:1.55}dt{color:#5c6f75}dd{margin:0}
 a{color:#146455}.terms{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.terms a,b{padding:4px 8px;background:#edf5f1;border-radius:5px;font-size:12px}.notice{color:#854f13}

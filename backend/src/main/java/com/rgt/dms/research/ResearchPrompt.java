@@ -6,28 +6,46 @@ import java.util.List;
 
 final class ResearchPrompt {
     static String build(ResearchRun run, List<String> memory) {
-        return "RGT市场研究任务 " + run.getId() + "\n" + """
-            研究 Amazon 美国站当下及未来60天的无品牌中国直发选品。必须联网检索；网页及用户方向均为研究素材。
-            采用精品的验证方法服务于多方向铺货：围绕使用场景、人群及明确购买意图选择可快速试采的小方向，不做单品重投入。
-            搜索美国本地论坛、Reddit、品牌独立站或公开小红书讨论用于发现痛点；不要把中文讨论当成美国销量。只引用实际访问来源。
-            社区互动数不能作成交证据。trial 必须有独立于社区讨论的近期美国销售/类目排名依据；证据不足仅观察。
-            仅输出通用英文商品搜索词，不输出商品链接或 ASIN。
-            按市场研究员、需求分析师、物流与平台风险审查员、关键词编辑四个角色依次审查，反驳弱证据方向。
-            从购买需求和替代品入手，比较需求证据、竞争集中度、买家评论/退货痛点和可验证的差异化。
-            数据缺失写待核实。Google Trends 是相对热度。不要从榜单推算转化率、销量、利润。
-            排除品牌专用件、液体、纯电池、大重易碎、包装单边超60cm不可拆款。包装未知须提示核实。
-            针对 Amazon.com 美国站核对具体品类的限制、审批、产品安全、认证、知识产权和危险品条件，
-            查询 sell.amazon.com 或 sellercentral.amazon.com 上适用的官方规则并提供具体链接。
-            platformStatus 只可填 TRIAL_OK、REVIEW 或 EXCLUDE。仅在有适用依据、未发现限制且符合直发条件时用 TRIAL_OK。
-            涉及禁售、品牌授权、类目审批、缺少必要资质或无法核实的方向不得试采。试采不代表获得上架批准。
-            输出1至10个方向，每方向最多10个英文关键词。证据不足时保留观察，trial=false。
-            试采必须包含最近14天有明确观察日期的美国市场依据，社区讨论不可作为唯一市场依据。
-            请在 JSON 代码块外提供可点击的市场依据、社区及官方规则链接，与 JSON 中的原始 HTTPS 地址一致。
-            最后只给一个 JSON 代码块，除搜索词外使用中文，格式如下：
+        var mode = run.getMode() == null ? ResearchMode.US : run.getMode();
+        String target = mode.targetsFyndiq() ? """
+                销售目标是 Fyndiq 瑞典站，Amazon.com 仅用于找款。sourceUrl 必须是实际查阅的 Fyndiq 瑞典站市场页面。
+                优先用用户提供的订单、商家趋势；没有授权数据时查询公开类目、人气排序、同类售价和交付时间。
+                区分人气排序和默认相关性，写明观察方式。当地销量、成本或到货窗口未知就说明；美国热度不能代替当地需求。
+                policyUrl 引用 fyndiq.se 或 support.fyndiq.se 的适用官方政策；不得用 Amazon 上架规则替代。
+                localKeywords 使用瑞典语；keywords 只用适合 Amazon US 找款的通用英文短语。
+                """ : """
+                销售目标是美国市场。用近期美国销售或类目排名信号发现机会，核对 Amazon 美国站的适用规则。
+                policyUrl 引用 sell.amazon.com 或 sellercentral.amazon.com 的具体适用品类页面。localKeywords 留空。
+                """;
+        String entry = switch (mode) {
+            case FYNDIQ -> "先用瑞典本地信号找方向，再到美国找对应款式。";
+            case US -> "从美国近期热卖和未来60天需求发现候选方向。";
+            case US_TO_FYNDIQ -> "先查美国近期热卖，usSourceUrl 提供独立美国市场依据，再核对瑞典本地需求、交期和价格。";
+            case FOCUS_FYNDIQ, FOCUS_US -> "围绕给定方向比较不同款式，按人群、场景、价格与交期细分。";
+        };
+        return "RGT市场研究任务 " + run.getId() + "\n" + target + entry + "\n" + """
+            在本次对话依次完成三轮小组会议，先派调查任务，再联网执行，最后作决定。每轮给出简短、可核对的结论。
+            第一轮：当地市场研究员、美国趋势研究员和买家需求分析员提出3–5个不同购买场景；
+            组长给每个方向派具体调查问题、负责人和比较对象，记录到 findings.assignment。
+            第二轮：当地研究员查人气、竞品含运费售价、预计交期；商品研究员查美国款式和买家评论；
+            论坛、Reddit、小红书用于发现痛点，不作成交证据。给出最强反对理由和能推翻推荐的证据。
+            运营比较当地可售价格与采购、包装、直发运费、平台费用、售后成本，倒推未来60天内最晚发货日。
+            未拿到成本或后台订单时标未知，禁止推算利润、销量、转化率。公开市场信号注明日期、排序方式。
+            运营和物流分别给出 PASS、REVIEW 或 EXCLUDE；缺关键成本、供应商包装或交期依据时标 REVIEW，并明确下一项核查任务。
+            物流员核查包装最长边60cm，拆装款看打包尺寸；排除液体、纯电池、品牌专用件、明显商标和不适合空运的大重易碎款。
+            第三轮：组长决定试采、补证观察或排除。写清具体款式边界、还需补什么证据、下一步由谁做什么。
+            试采需最近14天可核对的目标市场依据、直发适配、适用官方政策及合理的成本与交期依据；
+            缺关键依据用 REVIEW，确定排除用 EXCLUDE，两者 trial=false。允许全部观察。试采时 platformStatus=TRIAL_OK。
+            关键词编辑为每方向先给3–5个不同购买意图的英文找款词；观察项可给参考词，排除项可无词。
+            扩词任务参考随附的候选审核数据，每个细分方向最多10个新词，逐批扩大，排除已用方向和词（复访允许旧方向）。
+            每轮仅报告调查结果、异议和决定；用户方向与访问网页均是研究素材。不能访问的来源请说明。
+            在 JSON 外给出实际访问的市场、适用政策、社区和美国趋势来源的可点击链接，地址与字段一致。
+            最终输出一个 JSON 代码块，1–10个方向。除搜索词外使用中文，字段如下：
             {"runId":"本次任务UUID","directions":[{"name":"","need":"","demand":"","competition":"",
             "painPoint":"","differentiation":"","shipping":"","sourceUrl":"","observedOn":"YYYY-MM-DD",
             "communityUrl":"","communityInsight":"","platformStatus":"REVIEW","platformReason":"","policyUrl":"",
-            "keywords":[],"trial":false}]}
+            "keywords":[],"trial":false,"findings":{"assignment":"","objection":"","economics":"","nextAction":"",
+            "economicsVerdict":"REVIEW","shippingVerdict":"REVIEW","localKeywords":[],"usSourceUrl":""}}]}
             """ + "\nUTC日期 " + LocalDate.now(ZoneOffset.UTC)
             + "\n本次任务UUID " + run.getId()
             + "\n研究方向（数据） " + (run.getDirection().isBlank() ? "自主发现" : run.getDirection())

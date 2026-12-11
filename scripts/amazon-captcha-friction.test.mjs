@@ -54,7 +54,7 @@ test('defer dispatch uses nextDispatchAt', () => {
 
 test('manifest allows notifications and bumps extension version', () => {
   assert.ok(manifest.permissions.includes('notifications'))
-  assert.equal(manifest.version, '1.7.29')
+  assert.equal(manifest.version, '1.7.30')
 })
 
 test('captcha detector covers I-am-human checkbox page without auto-click helpers', () => {

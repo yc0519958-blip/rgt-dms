@@ -6,16 +6,24 @@ import java.util.*;
 
 /** Evidence is a market signal. A listing's rank alone is not a conversion metric. */
 public record ResearchPlan(List<Direction> directions) {
+    public record Findings(String assignment, String objection, String economics, String nextAction,
+                           String economicsVerdict, String shippingVerdict, List<String> localKeywords, String usSourceUrl) {}
+
     public record Direction(String name, String need, String demand, String competition,
                             String painPoint, String differentiation, String shipping,
                             String sourceUrl, String observedOn, List<String> keywords, boolean trial,
                             String communityUrl, String communityInsight, String platformStatus,
-                            String platformReason, String policyUrl) {
-        Direction reviewed(boolean eligible, String check, Set<String> sources) {
+                            String platformReason, String policyUrl, Findings findings) {
+        Direction reviewed(boolean eligible, String check, Set<String> sources, String policy) {
+            boolean excluded = "EXCLUDE".equals(platformStatus) || findings != null &&
+                    ("EXCLUDE".equals(findings.shippingVerdict) || "EXCLUDE".equals(findings.economicsVerdict));
+            String verdict = excluded ? "EXCLUDE" : check.isEmpty() ? platformStatus : "REVIEW";
             return new Direction(name, need, demand, competition, painPoint, differentiation, shipping,
                     cited(sourceUrl, sources), observedOn, keywords, eligible, cited(communityUrl, sources),
-                    communityInsight, check.isEmpty() ? platformStatus : "REVIEW",
-                    check.isEmpty() ? platformReason : check, officialPolicy(policyUrl, sources));
+                    communityInsight, verdict,
+                    check.isEmpty() ? platformReason : check, policy,
+                    findings == null ? null : new Findings(findings.assignment, findings.objection, findings.economics,
+                            findings.nextAction, findings.economicsVerdict, findings.shippingVerdict, findings.localKeywords, cited(findings.usSourceUrl, sources)));
         }
     }
 
@@ -23,25 +31,47 @@ public record ResearchPlan(List<Direction> directions) {
         return url != null && safeUrl(url) && sources.contains(url) ? url : "";
     }
 
-    private static String officialPolicy(String url, Set<String> sources) {
+    private static String officialPolicy(String url, Set<String> sources, boolean fyndiq) {
         if (cited(url, sources).isEmpty()) return "";
         URI uri = URI.create(url);
-        boolean official = Set.of("sell.amazon.com", "sellercentral.amazon.com").contains(uri.getHost().toLowerCase(Locale.ROOT));
+        var hosts = fyndiq ? Set.of("fyndiq.se", "support.fyndiq.se", "www.fyndiq.se", "merchant.fyndiq.se")
+                : Set.of("sell.amazon.com", "sellercentral.amazon.com");
+        boolean official = hosts.contains(uri.getHost().toLowerCase(Locale.ROOT));
         return official && uri.getPath().length() > 1 ? url : "";
     }
 
     /** An unsupported recommendation may be displayed but must never create a collection job. */
-    ResearchPlan reviewWebReply(Set<String> sources, LocalDate today) {
+    ResearchPlan reviewWebReply(Set<String> sources, LocalDate today, ResearchMode mode) {
         if (directions == null || directions.isEmpty() || directions.size() > 10)
             throw new IllegalArgumentException("方案需要一至十个方向");
         var reviewed = new ArrayList<Direction>();
         for (var d : directions) {
             if (d == null) throw new IllegalArgumentException("方向为空");
-            var policy = officialPolicy(d.policyUrl, sources);
+            boolean fyndiq = mode != null && mode.targetsFyndiq();
+            var policy = officialPolicy(d.policyUrl, sources, fyndiq);
             boolean eligible = d.trial && "TRIAL_OK".equals(d.platformStatus)
                     && d.platformReason != null && !d.platformReason.isBlank() && !policy.isEmpty();
             String check = d.trial && !eligible && "TRIAL_OK".equals(d.platformStatus)
-                    ? "未能核对适用的美国站官方规则和审核说明，已转为观察。" : "";
+                    ? "未能核对目标市场的适用官方规则和审核说明，已转为观察。" : "";
+            if (eligible && mode != null) {
+                var f = d.findings;
+                if (f == null || Arrays.asList(f.assignment, f.objection, f.economics, f.nextAction).stream()
+                        .anyMatch(s -> s == null || s.isBlank())) {
+                    check = "缺少调查任务、反对依据、成本判断或行动结论。";
+                } else if (!"PASS".equals(f.economicsVerdict) || !"PASS".equals(f.shippingVerdict)) {
+                    check = "运营或物流尚未确认成本、包装及交期，不能派单。";
+                } else if (fyndiq && (cited(d.sourceUrl, sources).isEmpty() ||
+                        !Set.of("fyndiq.se", "www.fyndiq.se", "merchant.fyndiq.se").contains(
+                                URI.create(d.sourceUrl).getHost().toLowerCase(Locale.ROOT)) || URI.create(d.sourceUrl).getPath().length() < 2 ||
+                        Objects.equals(d.sourceUrl, policy) || f.localKeywords == null ||
+                        f.localKeywords.stream().noneMatch(s -> s != null && !s.isBlank()))) {
+                    check = "缺少 Fyndiq 瑞典站市场依据或瑞典语核查词，待补证。";
+                } else if (mode == ResearchMode.US_TO_FYNDIQ && (cited(f.usSourceUrl, sources).isEmpty() ||
+                        Objects.equals(f.usSourceUrl, d.sourceUrl) || Objects.equals(f.usSourceUrl, d.communityUrl))) {
+                    check = "缺少独立的美国趋势来源，待补证。";
+                }
+                eligible = check.isEmpty();
+            }
             if (eligible) {
                 try {
                     new ResearchPlan(List.of(d)).trialKeywords(sources, today);
@@ -50,7 +80,7 @@ public record ResearchPlan(List<Direction> directions) {
                     check = "市场来源、日期或搜索词未通过校验，已转为观察。";
                 }
             }
-            reviewed.add(d.reviewed(eligible, check, sources));
+            reviewed.add(d.reviewed(eligible, check, sources, policy));
         }
         var result = new ResearchPlan(List.copyOf(reviewed));
         result.trialKeywords(sources, today);

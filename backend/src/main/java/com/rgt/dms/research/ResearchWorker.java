@@ -18,7 +18,14 @@ public class ResearchWorker {
                           AmazonKeywordBatchJobService jobs, ObjectMapper json, ResearchMemories memory) {
         this.runs=runs; this.jobs=jobs; this.json=json; this.memory=memory;
     }
+    private String memoryKey(ResearchRun run, String key) {
+        // All modes collect from Amazon US. Reuse search history, but evaluate local directions separately.
+        return key.startsWith("direction:") && run.getMode() != null && run.getMode().targetsFyndiq()
+                ? "se:" + key : key;
+    }
+
     private void remember(String key, String label, ResearchRun run) {
+        key = memoryKey(run, key);
         var entry = memory.findById(key).orElseGet(ResearchMemory::new);
         entry.setMemoryKey(key); entry.setLabel(label); entry.setLastRunId(run.getId());
         entry.setLastUsed(Instant.now()); memory.save(entry);
@@ -30,6 +37,12 @@ public class ResearchWorker {
 
     private boolean awaitingReply(ResearchRun run) {
         return "QUEUED".equals(run.getStatus()) || "RESEARCHING".equals(run.getStatus());
+    }
+
+    @Transactional
+    public void progress(String id, String stage) {
+        var run = lock(id);
+        if (awaitingReply(run)) run.setWebStage(stage);
     }
 
     @Transactional
@@ -45,7 +58,10 @@ public class ResearchWorker {
         if (!awaitingReply(run)) return Map.of("status", run.getStatus());
         if (run.getStartedAt() == null) run.setStartedAt(Instant.now());
         run.setStatus("RESEARCHING");
-        var recent = memory.findTop60ByOrderByLastUsedDesc().stream().map(ResearchMemory::getLabel).toList();
+        if (run.getWebStage() == null) run.setWebStage("WAIT_SEND");
+        var recent = memory.findTop60ByOrderByLastUsedDesc().stream()
+                .filter(m -> m.getMemoryKey().startsWith("term:") ||
+                        m.getMemoryKey().startsWith(memoryKey(run, "direction:"))).map(ResearchMemory::getLabel).toList();
         return Map.of("status", run.getStatus(), "prompt", ResearchPrompt.build(run, recent));
     }
 
@@ -53,8 +69,8 @@ public class ResearchWorker {
     public ResearchRun apply(String id, ResearchPlan reply, Set<String> sources) {
         var active = lock(id);
         if (!awaitingReply(active)) return active;
-        var plan = reply.reviewWebReply(sources, LocalDate.now(ZoneOffset.UTC));
-        var decision = ResearchDispatch.decide(plan, active.isRevisit(), memory::existsById);
+        var plan = reply.reviewWebReply(sources, LocalDate.now(ZoneOffset.UTC), active.getMode());
+        var decision = ResearchDispatch.decide(plan, active.isRevisit(), key -> memory.existsById(memoryKey(active, key)));
         try {
             active.setPlanJson(json.writeValueAsString(plan));
             active.setActionsJson(json.writeValueAsString(decision));
@@ -71,6 +87,8 @@ public class ResearchWorker {
         for (var term : decision.terms()) remember("term:" + term, term, active);
         var req = new AmazonKeywordBatchCreateRequest();
         req.setKeywords(decision.terms());
+        req.setSite("US");
+        req.setStartPage(1);
         req.setEndPage(5);
         req.setWaitSellerSprite(false);
         active.setJobId(((Number)jobs.create(req).get("id")).longValue());

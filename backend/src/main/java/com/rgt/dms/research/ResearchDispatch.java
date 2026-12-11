@@ -20,7 +20,7 @@ public record ResearchDispatch(List<String> terms, List<String> skipped, List<Ou
         var outcomes = new ArrayList<Outcome>();
         for (var direction : plan.directions()) {
             if (!direction.trial()) {
-                outcomes.add(new Outcome("OBSERVE", List.of()));
+                outcomes.add(new Outcome("EXCLUDE".equals(direction.platformStatus()) ? "EXCLUDE" : "OBSERVE", List.of()));
                 continue;
             }
             String key = "direction:" + normalize(direction.name());

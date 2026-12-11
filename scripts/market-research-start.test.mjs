@@ -8,8 +8,8 @@ const view = readFileSync(new URL('../frontend/src/views/MarketResearchView.vue'
 const script = view.split('<script setup>')[1].split('</script>')[0].replace(/^import .*$/gm, '')
 
 function mount(http, crypto = { getRandomValues: bytes => webcrypto.getRandomValues(bytes) }, open = () => null) {
-  return vm.runInNewContext(script + '\n;({ start, refresh, busy, error, current })', {
-    window: { open }, http, crypto, ref: value => ({ value }), computed: read => ({ get value() { return read() } }),
+  return vm.runInNewContext(script + '\n;({ start, refresh, busy, error, current, entry, destination, direction, reviewTrial, feedback, selectedMode })', {
+    document: { getElementById: () => null }, window: { open }, http, crypto, ref: value => ({ value }), computed: read => ({ get value() { return read() } }),
     onMounted() {}, onUnmounted() {}
   })
 }
@@ -61,4 +61,31 @@ test('opens the ChatGPT website for the saved run and keeps credentials out of t
   await page.start()
   assert.equal(tab.opener, null)
   assert.equal(navigated, 'https://chatgpt.com/#rgt-research=' + page.current.value.id)
+})
+
+test('market choice is persisted and changing sales market produces a different retry id', async () => {
+  const requests = []
+  const page = mount({ post: async (_, body) => {
+    requests.push(body)
+    throw new Error('temporary error')
+  } })
+  await page.start()
+  page.entry.value = 'US'
+  page.destination.value = 'FYNDIQ'
+  await page.start()
+  assert.deepEqual(requests.map(r => r.mode), ['FYNDIQ', 'US_TO_FYNDIQ'])
+  assert.notEqual(requests[0].requestId, requests[1].requestId)
+})
+
+test('expansion uses distinct qualified candidates and carries their market into the next brief', async () => {
+  const run = { id: 'source', mode: 'FYNDIQ' }
+  const page = mount({ get: async (path, options) => {
+    if (path === '/market-research') return { runs: [run] }
+    assert.equal(options.params.grade, 'QUALIFIED')
+    return options.params.keyword === 'first' ? [1, 2] : [2, 3]
+  } })
+  await page.refresh()
+  await page.reviewTrial(run, { name: '可拆收纳' }, ['first', 'second'])
+  assert.equal(page.selectedMode(), 'FOCUS_FYNDIQ')
+  assert.match(page.direction.value, /已达标 3 件.*重复命中 1 次/)
 })

@@ -232,7 +232,7 @@ async function waitForJobScrape(jobId, timeoutMs) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (['RGT_RESEARCH_OPEN', 'RGT_RESEARCH_STATUS', 'RGT_RESEARCH_SENT', 'RGT_RESEARCH_REPLY'].includes(message?.type)) {
+  if (['RGT_RESEARCH_OPEN', 'RGT_RESEARCH_STATUS', 'RGT_RESEARCH_SENT', 'RGT_RESEARCH_PROGRESS', 'RGT_RESEARCH_REPLY'].includes(message?.type)) {
     return handleResearchMessage(message, _sender, sendResponse)
   }
   if (!message) return false
@@ -1825,7 +1825,7 @@ function handleResearchMessage(message, sender, respond) {
     }
     const slot = 'marketResearch:' + sender.tab.id
     const stored = (await chrome.storage.session.get(slot))[slot]
-    const supplied = url.pathname === '/' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(message.id || '') && message.id
+    const supplied = (url.pathname === '/' || /^\/c\/[a-z0-9-]+\/?$/i.test(url.pathname)) && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(message.id || '') && message.id
     if (message.type === 'RGT_RESEARCH_OPEN') {
       const id = supplied || stored?.id
       if (!id) return {}
@@ -1842,7 +1842,11 @@ function handleResearchMessage(message, sender, respond) {
     if (message.type === 'RGT_RESEARCH_STATUS') {
       return apiGet('/api/market-research/' + stored.id + '/status')
     }
+    if (message.type === 'RGT_RESEARCH_PROGRESS') {
+      return apiPost('/api/market-research/' + stored.id + '/progress', { stage: message.stage })
+    }
     if (message.type === 'RGT_RESEARCH_SENT') {
+      await apiPost('/api/market-research/' + stored.id + '/progress', { stage: 'WAIT_REPLY' })
       await chrome.storage.session.set({ [slot]: { ...stored, sent: true } })
       return {}
     }
