@@ -1,0 +1,102 @@
+<template>
+  <main class="research">
+    <header><div><small>商品研究 / 美国站</small><h1>市场选品</h1></div><button class="quiet" @click="refresh">刷新任务</button></header>
+    <section class="brief">
+      <div><h2>下一批，找什么产品？</h2><p>按购买需求发现机会，附上依据，再按关键词试采。</p></div>
+      <form @submit.prevent="start">
+        <label for="market-direction">研究方向 <span>可选</span></label>
+        <input id="market-direction" v-model="direction" maxlength="400" placeholder="例如：适合随身行李的旅行收纳。留空由 AI 自主发现。" />
+        <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>美国站 · 最多 10 个方向 · 每词前 5 页</span><button :disabled="busy || !configured">{{ busy ? '正在建立…' : '启动选品小组' }}</button></footer>
+      </form>
+      <p v-if="configured === false" class="notice">服务端配置 OPENAI_API_KEY 后可启动联网研究。已有任务仍可查看。</p>
+      <p v-if="error" role="alert" class="notice">{{ error }}</p>
+    </section>
+    <div class="workspace">
+      <aside><h2>研究任务</h2><p v-if="!runs.length">暂无任务</p>
+        <button v-for="run in runs" :key="run.id" class="history" :class="{active:run.id === current?.id}" @click="selected = run.id">
+          <strong>{{ run.direction || '自主发现方向' }}</strong><small>{{ date(run.createdAt) }} · {{ labels[run.status] }}</small>
+        </button>
+      </aside>
+      <section class="results" aria-live="polite">
+        <template v-if="current">
+          <div class="heading"><div><small>{{ labels[current.status] }}</small><h2>{{ current.direction || '自主发现方向' }}</h2></div>
+            <router-link v-if="current.jobId" to="/crawl">查看采集台 →</router-link></div>
+          <p v-if="current.error" class="notice">{{ current.error }}</p>
+          <p v-if="current.status === 'QUEUED' || current.status === 'RESEARCHING'">后台将核对市场需求、竞争与买家痛点。可关闭页面，稍后回来查看。</p>
+          <p v-if="current.jobId">采集任务 #{{ current.jobId }} · {{ jobStatus || '查询状态中' }}。点击搜索词查看该词在候选库中的商品。</p>
+          <p v-if="actions.skipped?.length">历史去重：{{ actions.skipped.join("、") }}</p>
+          <p v-if="actions.terms?.length">实际派单 {{ actions.terms.length }} 个词</p>
+          <article v-for="item in cards" :key="item.name">
+            <div class="heading"><h3>{{ item.name }}</h3><b>{{ item.trial ? '进入试采' : '观察方向' }}</b></div>
+            <p>{{ item.need }}</p><dl>
+              <template v-for="[field,title] in fields" :key="field"><dt>{{ title }}</dt><dd>{{ item[field] }}</dd></template>
+            </dl>
+            <a v-if="source(item.sourceUrl)" :href="source(item.sourceUrl)" target="_blank" rel="noopener noreferrer">{{ item.observedOn }} · 查看市场依据 ↗</a>
+            <a v-if="source(item.communityUrl)" :href="source(item.communityUrl)" target="_blank" rel="noopener noreferrer">社区依据：{{ item.communityInsight }} ↗</a>
+            <div class="terms"><router-link v-for="term in item.keywords" :key="term" :to="{path:'/candidate-data',query:{platform:'AMAZON',keyword:term}}">{{ term }}</router-link></div>
+          </article>
+        </template>
+        <template v-else><h2>机会评估</h2><ol><li><strong>确认需求</strong><p>保存带日期的市场信号，明确买家使用场景。</p></li><li><strong>找到购买理由</strong><p>比较替代品、用户反馈和可改善的具体细节。</p></li><li><strong>小批量验证</strong><p>核查无品牌与中国直发适配性，再采集候选。</p></li></ol></template>
+      </section>
+    </div>
+  </main>
+</template>
+<script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import http from '../api/http'
+const revisit=ref(false), direction=ref(''), runs=ref([]), selected=ref(''), configured=ref(null), busy=ref(false), error=ref(''), job=ref(null)
+const labels={QUEUED:'待研究',RESEARCHING:'联网研究中',OBSERVE:'仅观察',DISPATCHED:'已派采集',FAILED:'任务失败'}
+const stages={PENDING:'等待扩展领取',CLAIMED:'已领取',RUNNING:'正在采集',PAUSED:'已暂停',SUCCESS:'已完成',COMPLETED:'已完成',FAILED:'采集失败'}
+const fields=[['demand','需求证据'],['competition','市场竞争'],['painPoint','买家痛点'],['differentiation','购买理由'],['shipping','直发核查']]
+const current=computed(()=>runs.value.find(r=>r.id===selected.value) || runs.value[0])
+const cards=computed(()=>{ try {return JSON.parse(current.value?.planJson || '{}').directions || []} catch {return []} })
+const actions=computed(()=>{try{return JSON.parse(current.value?.actionsJson || '{}')}catch{return {}}})
+const jobStatus=computed(()=>job.value?.id === current.value?.jobId ? stages[job.value.status] || job.value.status : '')
+const date=value=>new Date(value).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
+function source(value) {try {const u=new URL(value);return u.protocol==='https:' && !u.username && !u.password ? u.href : ''} catch {return ''}}
+let timer, closed=false, pendingId='', pendingDirection='', refreshing=false
+async function refresh(){
+  if(refreshing || closed) return
+  refreshing=true
+  try {
+    const data=await http.get('/market-research',{silent:true})
+    if(closed) return
+    configured.value=data.configured
+    runs.value=data.runs
+    if(current.value?.jobId) job.value=await http.get('/extension/amazon-keyword-batches/'+current.value.jobId,{silent:true})
+  } catch(e){error.value=e.message || '读取任务失败'}
+  finally {refreshing=false}
+}
+async function start(){
+  if(busy.value) return
+  busy.value=true
+  error.value=''
+  const text=direction.value.trim(), signature=JSON.stringify([text,revisit.value])
+  if(!pendingId || signature!==pendingDirection){pendingId=crypto.randomUUID();pendingDirection=signature}
+  try {
+    const run=await http.post('/market-research',{requestId:pendingId,direction:text,revisit:revisit.value},{silent:true})
+    pendingId=''
+    selected.value=run.id
+    await refresh()
+  } catch(e){error.value=e.response?.data?.message || e.message}
+  finally {busy.value=false}
+}
+onMounted(()=>{refresh();timer=setInterval(refresh,6000)})
+onUnmounted(()=>{closed=true;clearInterval(timer)})
+</script>
+<style scoped>
+.research{max-width:1200px;margin:auto;padding:clamp(12px,2vw,30px);color:#1d3038}
+header,.heading,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}h1{font-size:30px;letter-spacing:-1px}h2{font-size:19px}h3{font-size:17px}
+small,footer span,label span{color:#5c6f75;font-size:12px}p{line-height:1.65;color:#50636a;margin:8px 0}
+button{cursor:pointer;border:0;border-radius:6px;background:#146455;color:white;font-weight:600;padding:9px 16px}
+button:disabled{opacity:.55;cursor:default}.quiet{color:#38534c;background:#eaf2ef}
+.brief,aside,.results{border:1px solid #d6e1de;background:white;border-radius:12px;padding:20px}
+.brief{margin:16px 0;background:linear-gradient(110deg,#edf5f1,#fff);border-top:3px solid #217762}
+form{margin-top:14px}label{display:block;font-size:14px;font-weight:600}
+input{box-sizing:border-box;width:100%;margin:7px 0 12px;padding:11px 12px;border:1px solid #adc2b9;border-radius:6px;font:inherit}
+.workspace{display:grid;grid-template-columns:minmax(180px,26%) 1fr;gap:14px}.history{display:grid;gap:4px;text-align:left;width:100%;background:transparent;color:inherit;margin-top:8px;overflow-wrap:anywhere}.active{background:#edf5f1}
+article{padding:16px 0;border-top:1px solid #dce5e2;margin-top:12px}dl{display:grid;grid-template-columns:78px 1fr;gap:8px;font-size:14px;line-height:1.55}dt{color:#5c6f75}dd{margin:0}
+a{color:#146455}.terms{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.terms a,b{padding:4px 8px;background:#edf5f1;border-radius:5px;font-size:12px}.notice{color:#854f13}
+li{margin:15px 0}.results{min-width:0;overflow-wrap:anywhere}@media(max-width:700px){.workspace{grid-template-columns:1fr}.brief,aside,.results{padding:14px}}
+</style>

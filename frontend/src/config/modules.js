@@ -24,6 +24,13 @@ const productDetail = {
   menu: false
 }
 
+const marketResearch = {
+  path: 'market-research',
+  title: '市场选品',
+  component: () => import('../views/MarketResearchView.vue'),
+  menu: true
+}
+
 const crawl = {
   path: 'crawl',
   title: '平台采集',
@@ -66,6 +73,7 @@ export const menuTree = [
     title: '数据管理',
     children: [productManage, product1688]
   },
+  marketResearch,
   crawl,
   {
     key: 'clean-data',
@@ -81,6 +89,7 @@ export const modules = [
   productManage,
   product1688,
   productDetail,
+  marketResearch,
   crawl,
   clean,
   candidateData,

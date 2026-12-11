@@ -1,0 +1,21 @@
+package com.rgt.dms.research;
+
+import jakarta.persistence.*;
+import lombok.Getter;
+import lombok.Setter;
+import java.time.Instant;
+
+@Entity @Getter @Setter
+public class ResearchRun {
+    @Id private String id;
+    @Version private Long version;
+    @Column(length=400) private String direction;
+    private String status;
+    private Instant createdAt;
+    private Instant startedAt;
+    private Long jobId;
+    private boolean revisit;
+    @Column(columnDefinition="text") private String actionsJson;
+    @Column(columnDefinition="text") private String planJson;
+    private String error;
+}
