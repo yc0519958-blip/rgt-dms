@@ -33,6 +33,13 @@ public class ResearchWorker {
     }
 
     @Transactional
+    public ResearchRun cancel(String id) {
+        var run = lock(id);
+        if (awaitingReply(run)) run.setStatus("CANCELLED");
+        return run;
+    }
+
+    @Transactional
     public Map<String, String> open(String id) {
         var run = lock(id);
         if (!awaitingReply(run)) return Map.of("status", run.getStatus());

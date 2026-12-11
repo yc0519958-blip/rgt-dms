@@ -25,6 +25,31 @@
     retry.hidden = !allowRetry
   }
 
+  function offerPrompt() {
+    if (!task?.prompt || panel.querySelector('details')) return
+    const details = document.createElement('details')
+    const summary = document.createElement('summary')
+    summary.textContent = '查看或复制研究要求'
+    const field = document.createElement('textarea')
+    field.readOnly = true
+    field.value = task.prompt
+    field.style.width = '100%'
+    field.onclick = () => field.select()
+    const copy = document.createElement('button')
+    copy.textContent = '复制研究要求'
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(field.value); copy.textContent = '已复制' }
+      catch { field.focus(); field.select() }
+    }
+    details.append(summary, field, copy)
+    panel.append(details)
+  }
+
+  function taskTurn() {
+    return [...document.querySelectorAll('[data-message-author-role="user"]')].some(el =>
+      el.textContent.includes('RGT市场研究任务 ' + task.id))
+  }
+
   function replyToTask() {
     const turns = [...document.querySelectorAll('[data-message-author-role]')]
     const index = turns.findLastIndex(el => el.dataset.messageAuthorRole === 'user' &&
@@ -62,33 +87,64 @@
     return null
   }
 
+  let nextStatusCheck = 0
+  async function stillActive(force = false) {
+    if (!force && Date.now() < nextStatusCheck) return true
+    nextStatusCheck = Date.now() + 15000
+    const result = await send('STATUS', { id: task.id })
+    if (['QUEUED', 'RESEARCHING'].includes(result.status)) return true
+    status(result.status === 'CANCELLED' ? '任务已取消' : '任务已处理，可返回工作台查看')
+    panel.querySelector('details')?.remove()
+    return false
+  }
+
   async function submit() {
     const deadline = Date.now() + 60000
+    let foundEditor = false, clicked = false
+    const normalize = value => value.trim().replace(/\s+/g, ' ')
     while (Date.now() < deadline) {
-      const prompt = document.querySelector('#prompt-textarea, textarea[name="prompt-textarea"]')
-      if (prompt && prompt.getClientRects().length) {
-        const draft = (prompt.value ?? prompt.innerText).trim()
-        if (draft && draft.replace(/\s+/g, ' ') !== task.prompt.trim().replace(/\s+/g, ' ')) throw new Error('输入框已有草稿，请保留草稿并从工作台重新打开研究')
+      if (!await stillActive()) return false
+      if (taskTurn()) {
+        await send('SENT', { id: task.id })
+        return true
+      }
+      const editors = document.querySelectorAll('#prompt-textarea, textarea[name="prompt-textarea"], main textarea, main [contenteditable="true"], form [contenteditable="true"], [data-testid="composer"] textarea')
+      const prompt = [...editors].find(el => (el.isContentEditable || el instanceof HTMLTextAreaElement) &&
+        el.getClientRects().length && !el.closest('aside, [data-message-author-role]') && !el.readOnly && !el.disabled)
+      if (prompt && !clicked) {
+        foundEditor = true
+        const draft = normalize(prompt.value ?? prompt.innerText)
+        if (draft && draft !== normalize(task.prompt)) throw new Error('输入框已有其他草稿，请从工作台重新打开研究')
         if (!draft) {
           prompt.focus()
           if (prompt instanceof HTMLTextAreaElement) {
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(prompt, task.prompt)
             prompt.dispatchEvent(new Event('input', { bubbles: true }))
           } else if (!document.execCommand('insertText', false, task.prompt)) {
-            throw new Error('未能填写研究要求，请刷新后重试')
+            throw new Error('未能自动填写，请复制研究要求到输入框，发送后点重试')
           }
-        }
-        const button = document.querySelector('button[data-testid="send-button"], button#composer-submit-button')
-        if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
-          await send('SENT', { id: task.id })
-          task.sent = true
-          button.click()
-          return
+        } else {
+          const root = prompt.closest('form, [data-testid="composer"]') || prompt.parentElement
+          const buttons = [...root.querySelectorAll('button'), ...document.querySelectorAll('button[data-testid="send-button"], button#composer-submit-button')]
+          const button = buttons.find(b => {
+            const label = [b.dataset.testid, b.getAttribute('aria-label'), b.title, b.textContent].join(' ')
+            return b.getClientRects().length && !b.disabled && b.getAttribute('aria-disabled') !== 'true' &&
+              /\bsend\b|发送/i.test(label) && !/voice|stop|语音|停止/i.test(label)
+          })
+          if (button) {
+            if (!await stillActive(true)) return false
+            if (button.isConnected && normalize(prompt.value ?? prompt.innerText) === normalize(task.prompt)) {
+              clicked = true
+              button.click()
+            }
+          }
         }
       }
       await sleep(400)
     }
-    throw new Error('请完成 ChatGPT 登录或页面验证，然后点重试')
+    throw new Error(clicked ? '未确认消息已发出，请检查对话后点重试' : foundEditor ?
+      '未能自动发送，请检查输入框，手动发送研究要求后点重试' :
+      '未找到可编辑的输入框，请复制研究要求到当前对话，发送后点重试')
   }
 
   async function run() {
@@ -96,17 +152,19 @@
     busy = true
     try {
       task = await send('OPEN', { id: launchId })
-      if (task.done) { status('此任务已处理，可返回工作台查看'); return }
+      if (task.done) { status(task.status === 'CANCELLED' ? '任务已取消' : '此任务已处理，可返回工作台查看'); panel.querySelector('details')?.remove(); return }
       if (!task.id) return
-      if (!task.sent && location.pathname === '/' && !document.querySelector('[data-message-author-role]')) {
+      if (!taskTurn() && location.pathname === '/' && !document.querySelector('[data-message-author-role]')) {
         status('正在准备研究要求，请保持此页打开')
-        await submit()
+        offerPrompt()
+        if (!await submit()) return
       }
       status('等待本次研究的完整回复；若输入框仍有研究草稿，请点击发送')
       const deadline = Date.now() + 12 * 60000
       let previous = ''
       while (Date.now() < deadline) {
         await sleep(1100)
+        if (!await stillActive()) return
         const turn = replyToTask()
         if (!turn || document.querySelector('[data-testid="stop-button"],button[aria-label="Stop streaming"]')) continue
         const result = readReply(turn)
@@ -114,7 +172,7 @@
         const snapshot = JSON.stringify(result)
         if (previous !== snapshot) { previous = snapshot; continue }
         const saved = await send('REPLY', { id: task.id, reply: result })
-        status(saved.status === 'DISPATCHED' ? '研究已回传，试采任务已建立' : '研究已回传，结果已保存')
+        status(saved.status === 'CANCELLED' ? '任务已取消，已停止处理' : saved.status === 'DISPATCHED' ? '研究已回传，试采任务已建立' : '研究已回传，结果已保存')
         return
       }
       throw new Error('尚未收到含任务编号的完整 JSON。检查原对话，或从工作台重新打开研究')

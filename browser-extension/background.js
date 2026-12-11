@@ -232,7 +232,7 @@ async function waitForJobScrape(jobId, timeoutMs) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (['RGT_RESEARCH_OPEN', 'RGT_RESEARCH_SENT', 'RGT_RESEARCH_REPLY'].includes(message?.type)) {
+  if (['RGT_RESEARCH_OPEN', 'RGT_RESEARCH_STATUS', 'RGT_RESEARCH_SENT', 'RGT_RESEARCH_REPLY'].includes(message?.type)) {
     return handleResearchMessage(message, _sender, sendResponse)
   }
   if (!message) return false
@@ -1832,13 +1832,16 @@ function handleResearchMessage(message, sender, respond) {
       const state = await apiPost('/api/market-research/' + id + '/open', {})
       if (!state.prompt) {
         await chrome.storage.session.remove(slot)
-        return { done: true }
+        return { done: true, status: state.status }
       }
       const sent = stored?.id === id && stored.sent === true
       await chrome.storage.session.set({ [slot]: { id, sent } })
       return { id, prompt: state.prompt, sent }
     }
     if (!stored || message.id !== stored.id) throw new Error('研究标签页与任务不匹配')
+    if (message.type === 'RGT_RESEARCH_STATUS') {
+      return apiGet('/api/market-research/' + stored.id + '/status')
+    }
     if (message.type === 'RGT_RESEARCH_SENT') {
       await chrome.storage.session.set({ [slot]: { ...stored, sent: true } })
       return {}

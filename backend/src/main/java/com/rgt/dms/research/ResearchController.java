@@ -39,6 +39,15 @@ public class ResearchController {
         return ApiResponse.ok(worker.open(id.toString()));
     }
 
+    @GetMapping("/{id}/status") public ApiResponse<?> status(@PathVariable UUID id) {
+        var run = runs.findById(id.toString()).orElseThrow(() -> new IllegalArgumentException("找不到研究任务"));
+        return ApiResponse.ok(Map.of("status", run.getStatus()));
+    }
+
+    @PostMapping("/{id}/cancel") public ApiResponse<?> cancel(@PathVariable UUID id) {
+        return ApiResponse.ok(worker.cancel(id.toString()));
+    }
+
     public record Reply(@NotNull UUID runId, @NotEmpty @Size(max=10) List<ResearchPlan.Direction> directions,
                         @NotNull @Size(max=180) Set<@NotBlank @Size(max=3000) String> sources) {}
     @PostMapping("/{id}/reply") public ApiResponse<?> reply(@PathVariable UUID id, @RequestBody @Valid Reply reply) {

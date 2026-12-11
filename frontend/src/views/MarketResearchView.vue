@@ -22,6 +22,7 @@
       <section class="results" aria-live="polite">
         <template v-if="current">
           <div class="heading"><div><small>{{ labels[current.status] }}</small><h2>{{ current.direction || '自主发现方向' }}</h2></div>
+            <button v-if="['QUEUED', 'RESEARCHING'].includes(current.status)" class="quiet" :disabled="cancelling" @click="cancelRun(current.id)">取消研究任务</button>
             <router-link v-if="current.jobId" to="/crawl">查看采集台 →</router-link></div>
           <p v-if="current.error" class="notice">{{ current.error }}</p>
           <p v-if="current.status === 'QUEUED' || current.status === 'RESEARCHING'">请保留研究对话页，扩展会读取回答并回传。如果对话页没有 RGT 市场选品提示，请先加载新版扩展。若标签页未打开或已关闭，<a :href="chatUrl(current.id)" target="_blank" rel="noopener noreferrer">重新打开 ChatGPT 研究</a>。</p>
@@ -50,7 +51,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import http from '../api/http'
 const revisit=ref(false), direction=ref(''), runs=ref([]), selected=ref(''), busy=ref(false), error=ref(''), job=ref(null)
-const labels={QUEUED:'等待打开 ChatGPT',RESEARCHING:'等待网页研究结果',OBSERVE:'仅观察',DISPATCHED:'已派采集',FAILED:'任务失败'}
+const cancelling = ref(false)
+const labels={CANCELLED:'已取消',QUEUED:'等待打开 ChatGPT',RESEARCHING:'等待网页研究结果',OBSERVE:'仅观察',DISPATCHED:'已派采集',FAILED:'任务失败'}
 const policyLabels = { TRIAL_OK: '建议试采', REVIEW: '需人工核查', EXCLUDE: '排除' }
 const outcomeLabels = { DISPATCHED: '已派试采', OBSERVE: '观察方向', DIRECTION_USED: '方向已用，本次跳过', NO_NEW_TERMS: '搜索词均已使用' }
 const stages={PENDING:'等待扩展领取',CLAIMED:'已领取',RUNNING:'正在采集',PAUSED:'已暂停',SUCCESS:'已完成',COMPLETED:'已完成',FAILED:'采集失败'}
@@ -103,6 +105,23 @@ async function refresh(manual = false) {
 
 function chatUrl(id) {
   return 'https://chatgpt.com/#rgt-research=' + encodeURIComponent(id)
+}
+
+async function cancelRun(id) {
+  if (cancelling.value) return
+  cancelling.value = true
+  error.value = ''
+  try {
+    const run = await http.post('/market-research/' + id + '/cancel', {}, { silent: true })
+    ++refreshVersion
+    refreshing = false
+    runs.value = runs.value.map(item => item.id === id ? run : item)
+    feedback.value = run.status === 'CANCELLED' ? '研究任务已取消' : '任务已处理，当前状态为' + labels[run.status]
+  } catch (e) {
+    error.value = e.response?.data?.message || e.message || '取消失败，请重试'
+  } finally {
+    cancelling.value = false
+  }
 }
 
 async function start() {

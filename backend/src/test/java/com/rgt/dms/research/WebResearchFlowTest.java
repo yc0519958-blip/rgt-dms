@@ -50,6 +50,21 @@ class WebResearchFlowTest {
         assertFalse(worker.open(id.toString()).containsKey("prompt"));
     }
 
+    @Test void cancelledResearchIgnoresReopenAndLateReplies() {
+        var controller = new ResearchController(runs, worker);
+        for (boolean opened : List.of(false, true)) {
+            var id = UUID.randomUUID();
+            controller.create(new ResearchController.Request(id, "", false));
+            if (opened) worker.open(id.toString());
+            controller.cancel(id);
+            controller.cancel(id);
+            assertEquals(Map.of("status", "CANCELLED"), worker.open(id.toString()));
+            var lateReply = worker.apply(id.toString(), new ResearchPlan(List.of(direction("tray", "TRIAL_OK", POLICY))), Set.of(MARKET, POLICY));
+            assertEquals("CANCELLED", lateReply.getStatus());
+            assertNull(lateReply.getJobId());
+        }
+    }
+
     @Test void unsupportedSourcesAreObservationOnly() {
         var plan = new ResearchPlan(List.of(direction("dish rack", "TRIAL_OK", POLICY)));
         for (Set<String> sources : List.of(Set.of(POLICY), Set.of(MARKET))) {
