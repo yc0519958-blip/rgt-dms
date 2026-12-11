@@ -58,6 +58,8 @@ function autorunSnapshot(run) {
   const progress = batch?.progress
   return {
     ...autorunKeywordPlan(run),
+    reviewPhase: run.review?.phase || "",
+    reviewKeyword: run.review?.keyword || "",
     runId: run.runId,
     revision: run.revision,
     status: run.status,
@@ -235,6 +237,7 @@ async function controlAutorun(message) {
     if (AUTORUN_ACTIVE.has(run?.status)) throw new Error('已有自动选品任务，请先完成或结束当前任务')
     const ids = [...new Set((Array.isArray(message.ids) ? message.ids : [])
       .filter(id => Number.isSafeInteger(id) && id > 0))]
+    if (message.keywordReview === true && !Array.isArray(message.groups)) throw new Error('整组复核缺少关键词分组，请刷新候选页并重载扩展')
     if (!ids.length) throw new Error('当前查询范围没有可处理的候选')
     const rows = Number(message.rows)
     const cols = Number(message.cols)
@@ -264,6 +267,7 @@ async function controlAutorun(message) {
       status: 'preparing',
       ids: groups ? groups.flatMap(group => group.ids) : ids,
       groups,
+      keywordReview: !!groups && message.keywordReview === true,
       rows,
       cols,
       cursor: 0,
@@ -445,7 +449,8 @@ async function runAutorunTick() {
     }
     try {
       if (run.status === 'preparing') {
-        if (!run.batch) await generateAutorunMatrix(run)
+        if (run.review?.phase === 'commit') await commitKeywordBatch(run)
+        else if (!run.batch) await generateAutorunMatrix(run)
         else await dispatchAutorunMatrix(run)
       } else if (run.batch) {
         await reconcileAutorunMatrix(run)
@@ -513,14 +518,22 @@ function validateAutorunPng(buf) {
 }
 
 async function generateAutorunMatrix(run) {
-  const ids = run.ids.slice(run.cursor, run.cursor + autorunKeywordPlan(run).nextSize)
+  const plan = autorunKeywordPlan(run)
+  const comparing = run.review?.phase === 'compare'
+  const ids = comparing ? comparisonIds(run.review) : run.ids.slice(run.cursor, run.cursor + plan.nextSize)
   const result = await autorunRequest(run, '/api/candidate-data/selection/matrix', {
-    method: 'POST', body: { candidateIds: ids, rows: run.rows, cols: run.cols }, timeout: 65000
+    method: 'POST', body: { candidateIds: ids, rows: comparing ? 3 : run.rows, cols: comparing ? 6 : run.cols }, timeout: 65000
   })
   const expectedIds = validateAutorunMatrix(result, ids)
   await autorunSerial(async () => {
     const current = await readAutorun()
     if (!sameAutorunPosition(current, run) || !AUTORUN_ACTIVE.has(current.status)) return
+    const group = plan.keywordGroups.find(g => g.processed < g.total)
+    if (!current.review && current.keywordReview && group?.matrices > 1) {
+      current.review = { keyword: plan.keyword, end: run.cursor + group.total - group.processed,
+        phase: 'collect', batches: [], commitIndex: 0 }
+    }
+    if (comparing && expectedIds.length !== ids.length) throw new Error('复核商品已被删除，请重新开始本关键词任务')
     current.failures = 0
     current.retryAt = 0
     if (expectedIds.length) {
@@ -537,7 +550,8 @@ async function generateAutorunMatrix(run) {
     } else {
       current.cursor += ids.length
       current.skipped += ids.length
-      if (current.cursor === current.ids.length) current.status = 'completed'
+      if (current.review && current.cursor === current.review.end) planKeywordComparisons(current)
+      if (!current.review && current.cursor === current.ids.length) current.status = 'completed'
     }
     await saveAutorun(current)
     if (current.status === 'preparing') wakeAutorun()
@@ -576,7 +590,7 @@ async function loadAutorunTask(run, matrix) {
     runId: run.runId,
     batchId: batch.batchId,
     createdAt: batch.createdAt,
-    prompt: (autorunKeywordPlan(run).keyword ? `当前搜索关键词：${autorunKeywordPlan(run).keyword}。\n` : '') + matrix.prompt,
+    prompt: (run.review?.phase === 'compare' ? '同一搜索词整组同款复核：逐格比较本图的候选。对结构、用途、配件一致的同款只保留一个合格款，优先适合无品牌铺货、中国直发且图片清楚的一款；同等条件选较小 RG-ID。重复款评 DISQUALIFIED，备注写保留的 RG-ID。只有疑似相同则标 CONDITIONAL，不依据相似背景判重复。按本批顺序和格式返回所有格。\n' : '') + ((run.review?.keyword || autorunKeywordPlan(run).keyword) ? `当前搜索关键词：${run.review?.keyword || autorunKeywordPlan(run).keyword}。\n` : '') + matrix.prompt,
     images,
     expectedIds: batch.expectedIds,
     ...autorunMatrixProtocol(matrix),
@@ -661,6 +675,7 @@ async function dispatchAutorunMatrix(run) {
 async function reconcileAutorunMatrix(run) {
   const batch = run.batch
   const matrix = await autorunRequest(run, '/api/candidate-data/selection/matrix/' + batch.batchId)
+  if (matrix?.applied && run.review) throw new Error('暂选批次已在其他入口回写，请核查后重新开始该关键词任务')
   if (matrix?.applied) {
     await autorunSerial(async () => {
       const current = await readAutorun()
@@ -839,6 +854,108 @@ async function pauseAutorun(run, error) {
   return saveAutorun(run)
 }
 
+// Keep provisional grades local until every surviving cross-matrix pair has
+// appeared together. Store original batch IDs for restart-safe final writes.
+function planKeywordComparisons(run) {
+  const review = run.review
+  const sources = review.batches.map(batch => batch.items.filter(i => i.grade === 'QUALIFIED').map(i => i.id))
+    .filter(ids => ids.length)
+  const all = sources.flat()
+  const capacity = 18
+  review.blocks = []
+  review.left = 0
+  review.right = 1
+  if (sources.length < 2) {
+    review.phase = 'commit'
+    return
+  }
+  if (all.length <= capacity) {
+    review.blocks = [sources[0], sources.slice(1).flat()]
+  } else {
+    // Two half-matrices always fit together. Block indices never shift when
+    // an item loses, so later rounds cannot omit a pair of surviving items.
+    const half = Math.max(1, Math.floor(capacity / 2))
+    for (let i = 0; i < all.length; i += half) review.blocks.push(all.slice(i, i + half))
+  }
+  review.phase = 'compare'
+}
+
+function comparisonIds(review) {
+  return [...review.blocks[review.left], ...review.blocks[review.right]]
+}
+
+function advanceComparison(review, removed) {
+  review.blocks = review.blocks.map(block => block.filter(id => !removed.has(id)))
+  do {
+    review.right++
+    if (review.right >= review.blocks.length) {
+      review.left++
+      review.right = review.left + 1
+    }
+    if (review.right >= review.blocks.length) {
+      review.phase = 'commit'
+      return
+    }
+  } while (!review.blocks[review.left].length || !review.blocks[review.right].length)
+}
+
+async function stageKeywordResult(run, payload) {
+  const review = run.review
+  if (review.phase === 'collect') {
+    review.batches.push({ batchId: payload.batchId, items: payload.items })
+    run.cursor += run.batch.size
+    run.skipped += run.batch.size - payload.items.length
+    if (run.cursor === review.end) planKeywordComparisons(run)
+  } else {
+    const changes = new Map(payload.items.filter(item => item.grade !== 'QUALIFIED').map(item => [item.id, item]))
+    for (const batch of review.batches) {
+      for (const item of batch.items) {
+        const change = changes.get(item.id)
+        if (change) {
+          item.grade = change.grade
+          item.note = change.note
+        }
+      }
+    }
+    advanceComparison(review, new Set(changes.keys()))
+  }
+  run.batch = null
+  run.inFlight = false
+  run.failures = 0
+  run.retryAt = 0
+  run.error = ''
+  autorunTaskCache = null
+  if (run.status !== 'paused') run.status = 'preparing'
+  await saveAutorun(run)
+  if (run.status === 'preparing') wakeAutorun()
+}
+
+async function commitKeywordBatch(previous) {
+  await autorunSerial(async () => {
+    const run = await readAutorun()
+    if (!sameAutorunPosition(run, previous) || run.status !== 'preparing' || run.review?.phase !== 'commit') return
+    const review = run.review
+    const batch = review.batches[review.commitIndex]
+    if (batch) {
+      const data = await autorunRequest(run, '/api/candidate-data/selection/apply', {
+        method: 'POST', body: { batchId: batch.batchId, items: batch.items.map(({id, grade, note}) => ({id, grade, note})) }
+      })
+      if (data?.batchId !== batch.batchId || data.updated !== batch.items.length) throw new Error('整组回写未得到确认')
+      run.updated += data.updated
+      review.commitIndex++
+    }
+    run.retryAt = 0
+    run.failures = 0
+    run.error = ''
+    if (review.commitIndex >= review.batches.length) {
+      run.review = null
+      if (run.cursor === run.ids.length) run.status = 'completed'
+    }
+    await saveAutorun(run)
+    if (run.status === 'preparing') wakeAutorun()
+  })
+}
+
 async function completeAutorunGroup(run, updated) {
   run.cursor += run.batch.size
   run.updated += updated
@@ -950,6 +1067,10 @@ function validateAutorunRatings(batch, items) {
 
 async function applyAutorunResult(run, payload) {
   validateAutorunRatings(run.batch, payload.items)
+  if (run.review) {
+    await stageKeywordResult(run, payload)
+    return { batchId: payload.batchId, staged: true, updated: 0 }
+  }
   const data = await autorunRequest(run, '/api/candidate-data/selection/apply', {
     method: 'POST',
     body: { batchId: payload.batchId, items: payload.items.map(({ id, grade, note }) => ({ id, grade, note })) }
