@@ -26,16 +26,17 @@
           <p v-if="current.error" class="notice">{{ current.error }}</p>
           <p v-if="current.status === 'QUEUED' || current.status === 'RESEARCHING'">后台将核对市场需求、竞争与买家痛点。可关闭页面，稍后回来查看。</p>
           <p v-if="current.jobId">采集任务 #{{ current.jobId }} · {{ jobStatus || '查询状态中' }}。点击搜索词查看该词在候选库中的商品。</p>
-          <p v-if="actions.skipped?.length">历史去重：{{ actions.skipped.join("、") }}</p>
+          <p v-if="actions.skipped?.length">已跳过的方向或重复词：{{ actions.skipped.join("、") }}</p>
           <p v-if="actions.terms?.length">实际派单 {{ actions.terms.length }} 个词</p>
-          <article v-for="item in cards" :key="item.name">
-            <div class="heading"><h3>{{ item.name }}</h3><b>{{ item.trial ? '进入试采' : '观察方向' }}</b></div>
+          <article v-for="(item, index) in cards" :key="index">
+            <div class="heading"><h3>{{ item.name }}</h3><b>{{ outcomeLabels[actions.outcomes?.[index]?.status] || (item.trial ? '建议试采' : '观察方向') }}</b></div>
             <p>{{ item.need }}</p><dl>
               <template v-for="[field,title] in fields" :key="field"><dt>{{ title }}</dt><dd>{{ item[field] }}</dd></template>
             </dl>
             <a v-if="source(item.sourceUrl)" :href="source(item.sourceUrl)" target="_blank" rel="noopener noreferrer">{{ item.observedOn }} · 查看市场依据 ↗</a>
             <a v-if="source(item.communityUrl)" :href="source(item.communityUrl)" target="_blank" rel="noopener noreferrer">社区依据：{{ item.communityInsight }} ↗</a>
-            <div class="terms"><router-link v-for="term in item.keywords" :key="term" :to="{path:'/candidate-data',query:{platform:'AMAZON',keyword:term}}">{{ term }}</router-link></div>
+            <p v-if="actions.outcomes?.[index] && item.keywords?.length">建议搜索词：{{ item.keywords.join('、') }}</p>
+            <div class="terms"><router-link v-for="term in (actions.outcomes?.[index]?.terms ?? item.keywords)" :key="term" :to="{path:'/candidate-data',query:{platform:'AMAZON',keyword:term}}">{{ term }}</router-link></div>
           </article>
         </template>
         <template v-else><h2>机会评估</h2><ol><li><strong>确认需求</strong><p>保存带日期的市场信号，明确买家使用场景。</p></li><li><strong>找到购买理由</strong><p>比较替代品、用户反馈和可改善的具体细节。</p></li><li><strong>小批量验证</strong><p>核查无品牌与中国直发适配性，再采集候选。</p></li></ol></template>
@@ -48,6 +49,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import http from '../api/http'
 const revisit=ref(false), direction=ref(''), runs=ref([]), selected=ref(''), configured=ref(null), busy=ref(false), error=ref(''), job=ref(null)
 const labels={QUEUED:'待研究',RESEARCHING:'联网研究中',OBSERVE:'仅观察',DISPATCHED:'已派采集',FAILED:'任务失败'}
+const outcomeLabels = { DISPATCHED: '已派试采', OBSERVE: '观察方向', DIRECTION_USED: '方向已用，本次跳过', NO_NEW_TERMS: '搜索词均已使用' }
 const stages={PENDING:'等待扩展领取',CLAIMED:'已领取',RUNNING:'正在采集',PAUSED:'已暂停',SUCCESS:'已完成',COMPLETED:'已完成',FAILED:'采集失败'}
 const fields=[['demand','需求证据'],['competition','市场竞争'],['painPoint','买家痛点'],['differentiation','购买理由'],['shipping','直发核查']]
 const current=computed(()=>runs.value.find(r=>r.id===selected.value) || runs.value[0])

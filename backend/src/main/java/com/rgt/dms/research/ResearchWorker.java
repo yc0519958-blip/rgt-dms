@@ -20,11 +20,6 @@ public class ResearchWorker {
                           AmazonKeywordBatchJobService jobs, ObjectMapper json, ResearchMemories memory) {
         this.runs=runs; this.provider=provider; this.tx=tx; this.jobs=jobs; this.json=json; this.memory=memory;
     }
-    private String normalize(String text) {
-        return java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).strip()
-                .toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ");
-    }
-
     private void remember(String key, String label, ResearchRun run) {
         var entry = memory.findById(key).orElseGet(ResearchMemory::new);
         entry.setMemoryKey(key); entry.setLabel(label); entry.setLastRunId(run.getId());
@@ -46,29 +41,19 @@ public class ResearchWorker {
                     if (!"RESEARCHING".equals(active.getStatus())) return;
                     active.setPlanJson(plan);
                     active.setStatus("OBSERVE");
-                    var terms = new java.util.LinkedHashSet<String>();
-                    var skipped = new java.util.LinkedHashSet<String>();
-                    for (var d : result.plan().directions()) {
-                        if (!d.trial()) continue;
-                        String directionKey = "direction:" + normalize(d.name());
-                        if (!active.isRevisit() && memory.existsById(directionKey)) {
-                            skipped.add(d.name());
-                            continue;
-                        }
-                        remember(directionKey, d.name(), active);
-                        for (String raw : d.keywords()) {
-                            String term = normalize(raw);
-                            if (memory.existsById("term:" + term)) { skipped.add(term); continue; }
-                            if (!terms.add(term)) { skipped.add(term); continue; }
-                            remember("term:" + term, term, active);
-                        }
-                    }
+                    var decision = ResearchDispatch.decide(result.plan(), active.isRevisit(), memory::existsById);
                     try {
-                        active.setActionsJson(json.writeValueAsString(java.util.Map.of("terms",terms,"skipped",skipped)));
+                        active.setActionsJson(json.writeValueAsString(decision));
                     } catch (com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalStateException(e); }
-                    if (!terms.isEmpty()) {
+                    if (!decision.terms().isEmpty()) {
+                        for (int i = 0; i < decision.outcomes().size(); i++) {
+                            if (decision.outcomes().get(i).terms().isEmpty()) continue;
+                            var name = result.plan().directions().get(i).name();
+                            remember("direction:" + ResearchDispatch.normalize(name), name, active);
+                        }
+                        for (var term : decision.terms()) remember("term:" + term, term, active);
                         var req = new AmazonKeywordBatchCreateRequest();
-                        req.setKeywords(java.util.List.copyOf(terms)); req.setEndPage(5); req.setWaitSellerSprite(false);
+                        req.setKeywords(decision.terms()); req.setEndPage(5); req.setWaitSellerSprite(false);
                         active.setJobId(((Number)jobs.create(req).get("id")).longValue());
                         active.setStatus("DISPATCHED");
                     }
