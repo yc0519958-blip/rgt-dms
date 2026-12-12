@@ -1741,7 +1741,10 @@ async function scrapeAllVariants(payload) {
     throw new Error(errors[0] || '全部变体抓取失败')
   }
 
-  const data = await ingestBatch({ items })
+  const data = await ingestBatch({ items, detailVariants: true })
+  if (data?.items?.length !== items.length || data.items.some(r => r.destination !== 'clean' || r.status !== 'RAW' || !r.id)) {
+    throw new Error('变体未确认写入标准化清洗，请检查后端版本')
+  }
   return {
     count: items.length,
     failed: errors.length,

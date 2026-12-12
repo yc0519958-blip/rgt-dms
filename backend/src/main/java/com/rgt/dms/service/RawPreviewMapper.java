@@ -39,6 +39,7 @@ public class RawPreviewMapper {
         }
         JsonNode attrs = readAttrsNode(f.attrsJson);
         return RawProductPreview.builder()
+                .directCapturedAt(raw.getDirectCapturedAt())
                 .id(raw.getId())
                 .platform(raw.getPlatform())
                 .platformProductId(raw.getPlatformProductId())

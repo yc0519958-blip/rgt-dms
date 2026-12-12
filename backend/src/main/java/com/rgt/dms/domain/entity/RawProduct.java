@@ -46,6 +46,9 @@ public class RawProduct {
 
     private Instant processedAt;
 
+    /** Amazon detail-page capture. Nullable for legacy and candidate rows. */
+    private Instant directCapturedAt;
+
     /** Legacy Amazon rows stay available by ID after moving out of the clean queue. */
     private Instant candidateSyncedAt;
 

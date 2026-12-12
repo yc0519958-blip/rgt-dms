@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Browser extension ingest routes Amazon directly to 候选数据 and other platforms to RawProduct(RAW).
+ * Browser extension ingest routes Amazon search to candidates and detail pages to RAW.
  * ALIBABA_1688 is auto-transferred into products (1688管理).
  */
 @Service
@@ -54,7 +54,7 @@ public class ExtensionIngestService {
     public Map<String, Object> ingestBatch(ExtensionIngestBatchRequest batch) {
         List<Map<String, Object>> saved = new ArrayList<>();
         for (ExtensionIngestRequest item : batch.getItems()) {
-            saved.add(ingest(item));
+            saved.add(saveItem(item, !batch.isDetailVariants()));
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("count", saved.size());
@@ -64,8 +64,16 @@ public class ExtensionIngestService {
 
     @Transactional
     public Map<String, Object> ingest(ExtensionIngestRequest req) {
+        return saveItem(req, false);
+    }
+
+    private Map<String, Object> saveItem(ExtensionIngestRequest req, boolean searchBatch) {
         String pid = req.getPlatformProductId().trim();
         if (req.getPlatform() == Platform.AMAZON) {
+            pid = pid.toUpperCase(java.util.Locale.ROOT);
+            req.setPlatformProductId(pid);
+        }
+        if (searchBatch && req.getPlatform() == Platform.AMAZON) {
             Map<String, Object> attrs = req.getAttrs() == null ? Map.of() : req.getAttrs();
             var existing = candidateItemService.findAmazonCandidate(req);
             if (existing.isPresent()) {
@@ -96,6 +104,11 @@ public class ExtensionIngestService {
 
         raw.setPlatform(req.getPlatform());
         raw.setPlatformProductId(pid);
+        if (req.getPlatform() == Platform.AMAZON) {
+            raw.setDirectCapturedAt(java.time.Instant.now());
+            raw.setFromCandidate(false);
+            raw.setCandidateSyncedAt(null);
+        }
         raw.setJobId(null);
         raw.setPayloadJson(buildCollectedPayload(req));
         raw.setStatus(ProductStatus.RAW);
@@ -105,6 +118,7 @@ public class ExtensionIngestService {
 
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("id", raw.getId());
+        if (raw.getDirectCapturedAt() != null) summary.put("destination", "clean");
         summary.put("platform", raw.getPlatform());
         summary.put("platformProductId", raw.getPlatformProductId());
         summary.put("status", raw.getStatus());

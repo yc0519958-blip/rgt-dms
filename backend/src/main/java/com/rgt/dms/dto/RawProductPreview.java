@@ -24,6 +24,7 @@ public class RawProductPreview {
     private Long jobId;
     private String errorMessage;
     private Instant createdAt;
+    private Instant directCapturedAt;
 
     /** Preview: main image URL */
     private String imageUrl;

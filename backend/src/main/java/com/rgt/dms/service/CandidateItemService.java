@@ -433,7 +433,8 @@ public class CandidateItemService {
                     rawProductRepository.findByPlatformAndPlatformProductId(Platform.AMAZON, asin);
             if (existingOpt.isPresent()) {
                 RawProduct existing = existingOpt.get();
-                if (existing.getStatus() == ProductStatus.CLEANING
+                if (existing.getDirectCapturedAt() != null
+                        || existing.getStatus() == ProductStatus.CLEANING
                         || existing.getStatus() == ProductStatus.CLEANED
                         || existing.getStatus() == ProductStatus.TAGGED
                         || existing.getStatus() == ProductStatus.PUBLISHED) {
@@ -442,7 +443,7 @@ public class CandidateItemService {
                         Map<String, Object> s = new LinkedHashMap<>();
                         s.put("id", item.getId());
                         s.put("asin", asin);
-                        s.put("reason", "RAW 已清洗，已跳过");
+                        s.put("reason", existing.getDirectCapturedAt() != null ? "已单抓，保留详情页数据" : "RAW 已清洗，已跳过");
                         skippedSamples.add(s);
                     }
                     continue;

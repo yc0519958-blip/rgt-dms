@@ -172,6 +172,7 @@
     </section>
 
     <el-dialog v-model="amazonBatchDialogVisible" title="批量搜索关键词" width="min(640px, calc(100vw - 32px))" destroy-on-close>
+      <p v-if="researchName" class="amazon-batch-help">观察方向 · {{ researchName }}。建议先保留 1–2 个词，核对历史采集记录后再提交。手动批次独立于研究任务。</p>
       <p class="amazon-batch-help">每行一个关键词，最多 100 个。扩展管理搜索页并逐个执行采集任务。{{ waitSellerSprite ? '已勾选等待卖家精灵。' : '未勾选等待卖家精灵，将直接抓取 Amazon 原生字段。' }}</p>
       <p class="amazon-batch-count">{{ form.site || 'US' }} · 第 {{ normalizeAmazonPageRange().startPage }} 页至{{ normalizeAmazonPageRange().endPage ? '第 ' + normalizeAmazonPageRange().endPage + ' 页' : '末页' }} · {{ waitSellerSprite ? '等待卖家精灵' : '跳过卖家精灵' }}</p>
       <el-input
@@ -809,6 +810,7 @@ const form = reactive({
 const amazonPageRange = reactive(loadAmazonPageRange())
 const waitSellerSprite = ref(loadWaitSellerSprite())
 const amazonBatchDialogVisible = ref(false)
+const researchName = ref('')
 const amazonBatchKeywords = ref('')
 const amazonBatchStarting = ref(false)
 const amazonBatch = ref(null)
@@ -1086,7 +1088,7 @@ function stopIngestWait() {
   }
 }
 
-function startIngestWait(mode) {
+function startIngestWait(mode, asin) {
   stopIngestWait()
   ingestWaitMode.value = mode
   ingestWaiting.value = true
@@ -1095,13 +1097,17 @@ function startIngestWait(mode) {
     total: amazonCandidateTotal.value,
     updatedAt: amazonCandidateLatest.value?.updatedAt || ''
   }
-  openCandidateResults('')
+  if (mode === 'product') openRawResults()
+  else openCandidateResults('')
   ingestWaitTimer = setInterval(async () => {
     try {
-      await Promise.all([loadAmazonCandidates(), loadStats()])
+      await Promise.all([mode === 'product' ? loadResults() : loadAmazonCandidates(), loadStats()])
     } catch (_) { /* ignore */ }
     const latestUpdatedAt = amazonCandidateLatest.value?.updatedAt || ''
-    const changed = amazonCandidateTotal.value > ingestWaitBaseline.total
+    const changed = mode === 'product'
+      ? rawItems.value.some(row => row.platform === 'AMAZON' && row.platformProductId === asin
+        && Date.parse(row.directCapturedAt) >= ingestWaitStartedAt)
+      : amazonCandidateTotal.value > ingestWaitBaseline.total
       || (!!latestUpdatedAt && latestUpdatedAt !== ingestWaitBaseline.updatedAt)
     const waitLimit = mode === 'search' ? 30 * 60 * 1000 : 3 * 60 * 1000
     const timeout = Date.now() - ingestWaitStartedAt > waitLimit
@@ -1114,12 +1120,12 @@ function startIngestWait(mode) {
           duration: 8000,
           showClose: true,
           message: h('span', null, [
-            '已同步候选数据，可在候选数据模块查看。',
+            mode === 'product' ? '已写入标准化清洗。' : '已同步候选数据，可在候选数据模块查看。',
             h(
               'a',
               {
                 style: 'margin-left:8px;color:var(--el-color-primary);cursor:pointer;text-decoration:underline',
-                onClick: () => router.push('/candidate-data')
+                onClick: () => router.push(mode === 'product' ? '/clean' : '/candidate-data')
               },
               '去查看'
             )
@@ -1151,8 +1157,8 @@ const ingestWaitDescription = computed(() => {
       : '请保持亚马逊标签页在前台。未勾选等待卖家精灵，插件将直接抓取 Amazon 原生字段并同步到候选数据。'
   }
   return waitSellerSprite.value
-    ? '请保持亚马逊标签页在前台。插件会等待当前商品的卖家精灵参数，再将读取到的字段同步到候选数据。'
-    : '请保持亚马逊标签页在前台。未勾选等待卖家精灵，插件将直接抓取商品页原生字段并同步到候选数据。'
+    ? '请保持亚马逊标签页在前台。插件会等待当前商品的卖家精灵参数，再将读取到的字段同步到标准化清洗。'
+    : '请保持亚马逊标签页在前台。未勾选等待卖家精灵，插件将直接抓取商品页原生字段并同步到标准化清洗。'
 })
 
 function withRgtAuto(url, pageRange = null) {
@@ -1589,8 +1595,8 @@ async function runCollect() {
       if (/^[A-Z0-9]{10}$/i.test(query)) {
         const asinUrl = `https://${amazonHost(form.site || profile.defaultSite || 'US')}/dp/${query.toUpperCase()}`
         openUrl(withRgtAuto(asinUrl))
-        void startIngestWait('product')
-        ElMessage.success('已打开商品页：采集结果将同步到候选数据')
+        void startIngestWait('product', query.toUpperCase())
+        ElMessage.success('已打开商品页，单抓商品将进入标准化清洗')
         return
       }
       const productUrl = normalizeAmazonProductUrl(query)
@@ -1607,8 +1613,8 @@ async function runCollect() {
         return
       }
       openUrl(withRgtAuto(productUrl))
-      void startIngestWait('product')
-      ElMessage.success('已打开商品页：采集结果将同步到候选数据')
+      void startIngestWait('product', new URL(productUrl).pathname.match(/\/(?:dp|gp\/product)\/([a-z0-9]{10})/i)?.[1]?.toUpperCase())
+      ElMessage.success('已打开商品页，单抓商品将进入标准化清洗')
       return
     }
 
@@ -2032,6 +2038,14 @@ watch(jobLogVisible, (open) => {
 })
 
 onMounted(() => {
+  const { researchTerms, researchName: name, ...state } = window.history.state || {}
+  if (Array.isArray(researchTerms) && researchTerms.length) {
+    researchName.value = name
+    amazonBatchKeywords.value = researchTerms.join('\n')
+    Object.assign(amazonPageRange, { startPage: 1, endPage: 5 })
+    amazonBatchDialogVisible.value = true
+    window.history.replaceState(state, '')
+  }
   void refreshAll().catch(() => {})
   void pollAmazonBatch()
   void pollAmazonAutoJob()

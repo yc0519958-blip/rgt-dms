@@ -9,6 +9,8 @@ import java.util.List;
 
 @Data
 public class ExtensionIngestBatchRequest {
+    private boolean detailVariants;
+
     @NotEmpty
     @Valid
     private List<ExtensionIngestRequest> items = new ArrayList<>();

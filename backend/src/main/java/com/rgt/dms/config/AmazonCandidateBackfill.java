@@ -76,7 +76,7 @@ public class AmazonCandidateBackfill implements ApplicationRunner {
     private boolean sync(Long id) {
         RawProduct raw = rawProducts.lockById(id).orElse(null);
         if (raw == null || raw.getPlatform() != Platform.AMAZON || raw.getStatus() != ProductStatus.RAW
-                || raw.getCandidateSyncedAt() != null || Boolean.TRUE.equals(raw.getFromCandidate())) return false;
+                || raw.getDirectCapturedAt() != null || raw.getCandidateSyncedAt() != null || Boolean.TRUE.equals(raw.getFromCandidate())) return false;
         if (isFromCandidatePayload(raw.getPayloadJson())) {
             // Already sourced from 候选数据 — keep in clean queue, do not re-import.
             raw.setFromCandidate(true);

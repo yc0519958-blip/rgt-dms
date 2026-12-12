@@ -35,7 +35,12 @@
           <span v-else class="muted">—</span>
         </template>
       </el-table-column>
-      <el-table-column prop="platform" label="平台" width="100" />
+      <el-table-column label="平台" width="112">
+        <template #default="{ row }">
+          {{ row.platform }}
+          <el-tag v-if="row.directCapturedAt" size="small" type="success">详情页直采</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column prop="asin" label="ASIN" min-width="130" show-overflow-tooltip />
       <el-table-column prop="title" label="标题" min-width="200" show-overflow-tooltip />
       <el-table-column prop="color" label="颜色" width="100" show-overflow-tooltip />

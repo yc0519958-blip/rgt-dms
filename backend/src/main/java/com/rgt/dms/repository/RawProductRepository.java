@@ -37,6 +37,7 @@ public interface RawProductRepository extends JpaRepository<RawProduct, Long> {
     @Query("""
             SELECT r.id FROM RawProduct r
             WHERE r.platform = :platform AND r.status = :status
+              AND r.directCapturedAt IS NULL
               AND r.candidateSyncedAt IS NULL
               AND (r.fromCandidate IS NULL OR r.fromCandidate = false)
               AND r.id > :afterId
@@ -57,7 +58,7 @@ public interface RawProductRepository extends JpaRepository<RawProduct, Long> {
               AND (:jobId IS NULL OR r.jobId = :jobId)
             """;
 
-    @Query(value = "SELECT r " + SEARCH + " ORDER BY r.id DESC",
+    @Query(value = "SELECT r " + SEARCH + " ORDER BY coalesce(r.directCapturedAt, r.createdAt) DESC, r.id DESC",
             countQuery = "SELECT COUNT(r) " + SEARCH)
     Page<RawProduct> search(@Param("status") ProductStatus status,
                             @Param("excludePlatform") Platform excludePlatform,

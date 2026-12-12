@@ -109,6 +109,7 @@ public class CleanPipelineService {
                 .orElseThrow(() -> new IllegalArgumentException("原始数据不存在: " + rawId));
         if (raw.getPlatform() == Platform.AMAZON
                 && (raw.getStatus() == ProductStatus.RAW || raw.getCandidateSyncedAt() != null)
+                && raw.getDirectCapturedAt() == null
                 && !Boolean.TRUE.equals(raw.getFromCandidate())
                 && !isFromCandidatePayload(raw.getPayloadJson())) {
             throw new IllegalArgumentException("亚马逊采集结果请到候选数据查看");

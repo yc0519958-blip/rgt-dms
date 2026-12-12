@@ -1840,8 +1840,8 @@
       return
     }
     btn.title = includeVariants
-      ? 'Ctrl+B · 勾选含变体：逐个打开变体页全字段入库'
-      : 'Ctrl+B · 只抓当前页这 1 个商品'
+      ? 'Ctrl+B · 勾选含变体：逐个抓取变体到标准化清洗'
+      : 'Ctrl+B · 当前商品直接进入标准化清洗'
   }
 
   async function loadPrefs() {
@@ -1908,8 +1908,13 @@
       throw new Error((result && result.error) || '入库失败')
     }
     const ms = Math.round(performance.now() - t0)
-    btn.title = `入库 1 条 · ${item.platformProductId} · ${ms}ms`
-    setBtnState(btn, '抓取成功', 'rgt-ok', true)
+    const receipt = result.data
+    if (receipt?.destination !== 'clean' || receipt.status !== 'RAW' || !receipt.id ||
+        receipt.platformProductId !== item.platformProductId.toUpperCase()) {
+      throw new Error('未确认写入标准化清洗，请检查后端版本')
+    }
+    btn.title = `标准化清洗 #${receipt.id} · ${item.platformProductId} · ${ms}ms`
+    setBtnState(btn, '已入标准化清洗', 'rgt-ok', true)
   }
 
   async function runAllVariants(btn) {
@@ -1932,7 +1937,7 @@
     }
     const count = (result.data && result.data.count) || asins.length
     btn.title = `入库 ${count} 条变体`
-    setBtnState(btn, '变体成功', 'rgt-ok', true)
+    setBtnState(btn, `已入清洗 ${count} 条 · 失败 ${result.data.failed || 0}`, 'rgt-ok', true)
   }
 
   async function finishSearchScrape(btn, items, doEnrich, resultMeta) {

@@ -32,6 +32,7 @@
             <router-link v-if="current.jobId" to="/crawl">查看采集台 →</router-link></div>
           <small>任务编号 {{ current.id }}</small>
           <p v-if="cards.length">共 {{ cards.length }} 个方向 · 试采 {{ countOutcome('DISPATCHED') }} · 观察 {{ countOutcome('OBSERVE') }} · 排除 {{ countOutcome('EXCLUDE') }} · 实际派单 {{ actions.terms?.length || 0 }} 个词</p>
+          <p v-if="current.status === 'OBSERVE' && countOutcome('OBSERVE')" class="notice">本次没有自动派单。观察方向仍需核实，可先手动找样，或补充报价和交期后再研究。</p>
           <p v-if="current.error" class="notice">{{ current.error }}</p>
           <p v-if="current.status === 'QUEUED' || current.status === 'RESEARCHING'">请保留研究对话页，扩展会读取回答并回传。如果对话页没有 RGT 市场选品提示，请先加载新版扩展。若标签页未打开或已关闭，<a :href="chatUrl(current.id)" target="_blank" rel="noopener noreferrer">重新打开 ChatGPT 研究</a>。</p>
           <ResearchRecovery v-if="['QUEUED','RESEARCHING'].includes(current.status)" :key="current.id" :id="current.id" @saved="updateRun" />
@@ -44,7 +45,19 @@
             <p v-if="item.findings?.nextAction"><strong>组长决定</strong> · {{ item.findings.nextAction }}</p>
             <p v-if="item.findings?.objection"><strong>主要异议</strong> · {{ item.findings.objection }}</p>
             <p v-if="item.findings?.localKeywords?.length">瑞典语核查词 · {{ item.findings.localKeywords.join('、') }}</p>
-            <p v-if="item.keywords?.length">英文参考词 · {{ item.keywords.join('、') }}</p>
+            <section v-if="outcomeAt(index) === 'OBSERVE' && item.keywords?.length" class="sample">
+              <strong>手动找样 · Amazon US</strong>
+              <p>点英文词打开搜索页。选中商品后，在详情页点「抓取数据」即可进入 <router-link to="/clean">标准化清洗</router-link>。</p>
+              <div class="terms">
+                <a v-for="word in item.keywords" :key="word" :href="'https://www.amazon.com/s?k=' + encodeURIComponent(word)" target="_blank" rel="noopener noreferrer">{{ word }} ↗</a>
+              </div>
+              <footer>
+                <router-link class="prepare" :to="{path:'/crawl',state:{researchTerms:[...item.keywords],researchName:item.name}}">带词去平台采集</router-link>
+                <button class="quiet" @click="revisitDirection(current, item)">补充条件再研究</button>
+              </footer>
+              <p>批量找款先进入候选数据，审核通过后同步清洗。手动采集不会更改原任务结论或派单数。</p>
+            </section>
+            <p v-else-if="item.keywords?.length">英文参考词 · {{ item.keywords.join('、') }}</p>
             <div v-if="actions.outcomes?.[index]?.terms?.length" class="terms">已派词
               <router-link v-for="term in actions.outcomes[index].terms" :key="term" :to="{path:'/candidate-data',query:{platform:'AMAZON',keyword:term}}">{{ term }}</router-link>
             </div>
@@ -99,6 +112,14 @@ function updateRun(run) {
   ++refreshVersion
   refreshing = false
   runs.value = runs.value.map(item => item.id === run.id ? run : item)
+}
+function revisitDirection(run, item) {
+  entry.value = 'FOCUS'
+  destination.value = run.mode?.includes('FYNDIQ') ? 'FYNDIQ' : 'US'
+  revisit.value = true
+  direction.value = (item.name + '。复核原任务 ' + run.id + '。待核查：' + (item.findings?.nextAction || '')).slice(0, 320)
+  feedback.value = '请在研究方向中补充实际报价、包装和交期，再启动选品小组。'
+  document.getElementById('market-direction')?.focus()
 }
 async function reviewTrial(run, item, terms) {
   if (checking.value) return
@@ -253,4 +274,8 @@ details{margin-top:12px}summary{cursor:pointer;color:#146455}.terms{align-items:
 article{padding:16px 0;border-top:1px solid #dce5e2;margin-top:12px}dl{display:grid;grid-template-columns:78px 1fr;gap:8px;font-size:14px;line-height:1.55}dt{color:#5c6f75}dd{margin:0}
 a{color:#146455}.terms{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.terms a,b{padding:4px 8px;background:#edf5f1;border-radius:5px;font-size:12px}.notice{color:#854f13}
 li{margin:15px 0}.results{min-width:0;overflow-wrap:anywhere}@media(max-width:700px){.workspace{grid-template-columns:1fr}.brief,aside,.results{padding:14px}}
+.sample{padding:14px;background:#f5f9f8;border-radius:8px}
+.sample footer{justify-content:flex-start;margin-top:14px}
+.sample .terms a{background:white;border:1px solid #c8ded7;font-size:14px;line-height:1.5}
+.prepare{background:#146455;color:white;text-decoration:none;padding:9px 16px;border-radius:6px;font-size:14px}
 </style>
