@@ -954,7 +954,7 @@ const amazonAutoJobDescription = computed(() => {
   const range = job.endPage
     ? `第 ${job.startPage}–${job.endPage} 页`
     : `第 ${job.startPage} 页至末页`
-  if (job.status === 'PENDING') return `${job.site || 'US'} · ${range}。请保持 Chrome 扩展已配对且在线，扩展会自动开搜。`
+  if (job.status === 'PENDING') return `${job.site || 'US'} · ${range}。请保持 Chrome 扩展已自动连接且在线，扩展会自动开搜。`
   if (job.status === 'CLAIMED' || job.status === 'RUNNING') {
     return `${job.site || 'US'} · ${range}。扩展正在搜索；已有 ASIN 只追加搜索词，可用暂停/继续/停止控制。`
   }

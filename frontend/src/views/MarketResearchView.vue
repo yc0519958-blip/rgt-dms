@@ -14,7 +14,7 @@
         <input id="market-direction" v-model="direction" :required="entry === 'FOCUS'" maxlength="400" placeholder="例如：适合随身行李的旅行收纳。留空由 AI 自主发现。" />
         <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>Amazon US 找款 · 每词第 1–5 页</span><button :disabled="busy">{{ busy ? '正在建立…' : '启动选品小组' }}</button></footer>
       </form>
-      <p>通过已登录的 ChatGPT 网页分析。请在 <router-link to="/planner">选品中心</router-link> 配对扩展和配置每日调度。</p>
+      <p>通过已登录的 ChatGPT 网页分析。请在 <router-link to="/planner">选品中心</router-link> 查看自动连接状态和配置每日调度。</p>
       <p v-if="feedback" role="status">{{ feedback }}</p>
       <p v-if="refreshError" role="alert" class="notice">{{ refreshError }}</p>
       <p v-if="error" role="alert" class="notice">{{ error }}</p>

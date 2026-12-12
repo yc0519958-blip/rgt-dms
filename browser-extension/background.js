@@ -73,7 +73,7 @@ const IMAGE_SEARCH_SCRAPE_WAIT_MS = 120000
 chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.remove(['token','username','password'])
   reloadProductTabs()
-  reloadDmsTabs()
+  findWorkbench().catch(()=>{})
   chrome.alarms.create('rgt-planner', { delayInMinutes: 0.1, periodInMinutes: 1 })
   startImageSearchPolling()
   startAmazonKeywordJobPolling()
@@ -350,12 +350,58 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return false
 })
 
+// Called only by the local RGT workbench through externally_connectable.
+// Never return the persistent device credential to a tab.
+let linking = Promise.resolve()
+async function deviceLink(message, sender) {
+  const { token,apiBase }=await getConfig()
+  if(token) {
+    const result=await fetch(apiBase+'/api/auth/me',{
+      headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(5000)
+    })
+    if(result.ok) {
+      const body=await result.json()
+      return {state:body.data?.username===message.username?'connected':'other'}
+    }
+    if(result.status!==401) return {state:'offline'}
+    if(message.renew!==true) return {state:'blocked'}
+  }
+  if(message.type==='RGT_DEVICE_STATUS') return {state:'new'}
+  if(typeof message.code!=='string' || !/^[A-Za-z0-9_-]{22}$/.test(message.code)) return {state:'offline'}
+  const base='http://'+new URL(sender.url).hostname+':8080'
+  const resp=await fetch(base+'/api/devices/pair',{
+    method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',
+    body:JSON.stringify({code:message.code}),signal:AbortSignal.timeout(5000)
+  })
+  if(!resp.ok) return {state:'offline'}
+  const body=await resp.json()
+  if(!body.success || !body.data?.token?.startsWith('device_')) return {state:'offline'}
+  await chrome.storage.local.set({apiBase:base,deviceKey:body.data.token})
+  return {state:'connected'}
+}
+
+async function findWorkbench() {
+  const {token}=await getConfig()
+  if(token) return
+  const tabs=await chrome.tabs.query({url:['http://localhost:5173/*','http://127.0.0.1:5173/*']})
+  if(tabs.length) return
+  const url='http://127.0.0.1:5173/'
+  const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(3000)})
+  if(response.ok && (await response.text()).includes('RGT')) await chrome.tabs.create({url,active:false})
+}
+
 chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
   if (!message) return false
   const url = (sender && sender.url) || ''
   if (!/^https?:\/\/(127\.0\.0\.1|localhost):5173\//i.test(url)) {
     sendResponse({ ok: false, error: '来源未授权' })
     return false
+  }
+  if (message.type === 'RGT_DEVICE_STATUS' || message.type === 'RGT_DEVICE_CONNECT') {
+    if (sender.id || sender.frameId!==0 || !sender.tab || !url.startsWith('http://')) return false
+    linking=linking.then(()=>deviceLink(message,sender)).catch(()=>({state:'offline'}))
+    linking.then(sendResponse)
+    return true
   }
   if (message.type === 'RGT_1688_IMAGE_SEARCH') {
     return handleImageSearchMessage(message, sendResponse)
@@ -801,7 +847,7 @@ async function getConfig() {
 
 async function ensureToken() {
   const cfg = await getConfig()
-  if (!cfg.token) throw new Error('请先在选品中心配对扩展')
+  if (!cfg.token) throw new Error('请打开本机 RGT 控制台，登录后自动连接')
   return cfg.token
 }
 
@@ -841,7 +887,7 @@ async function apiRequest(method, path, payload, retried) {
     throw new Error(`无法连接后端 ${apiBase}，请确认已启动`)
   }
 
-  if (resp.status === 401) throw new Error('设备授权失效，请到选品中心重新配对')
+  if (resp.status === 401) throw new Error('设备授权失效，请到选品中心重新授权')
   if (resp.status === 403) throw new Error('当前设备无此操作权限')
   const body = await resp.json().catch(() => ({}))
   if (!resp.ok || body.success === false) {

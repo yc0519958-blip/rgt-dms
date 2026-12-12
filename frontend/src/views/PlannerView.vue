@@ -80,9 +80,9 @@
   </section>
   <section v-if="tab===tabs[4]">
    <h2>扩展设备</h2>
-   <p>在本机 Chrome 加载 RGT 1.8.0。点击生成配对码，复制到扩展设置，点「配对设备」。每台设备单独授权，连续 90 天未使用需重新配对。</p>
-   <button class="primary" @click="issue">生成配对码</button>
-   <p v-if="code">5 分钟内使用一次　<code>{{code}}</code></p>
+   <p role="status">{{ messages[linkState] }}</p>
+   <p>在本机 Chrome 加载 RGT 1.8.1 后，登录本控制台即可自动连接。无需填写后端地址或配对码。连续 90 天未使用或撤销后，可在此重新授权。</p>
+   <button v-if="linkState==='blocked'" class="primary" @click="restore">重新授权本机扩展</button>
    <div class="device" v-for="d in devices" :key="d.id">{{d.id.slice(0,8)}} · {{d.paired?'已配对':'等待配对'}} · 到期 {{stamp(d.expires)}} <button @click="revoke(d.id)">撤销</button></div>
   </section>
  </main>
@@ -91,9 +91,12 @@
 import { ref,computed,watch,onMounted,onUnmounted } from 'vue'
 import { ElMessage,ElMessageBox } from 'element-plus'
 import http from '../api/http'
+import { linkState, messages, connectExtension } from '../extensionLink'
+import { useAuthStore } from '../stores/auth'
+const auth=useAuthStore()
 import {review,parseRows,columns} from './trade.mjs'
-const tabs=['优先清单','转化复盘','报价与数据','调度设置','扩展配对']
-const tab=ref(tabs[0]), state=ref({}), cfg=ref({}), devices=ref([]), code=ref('')
+const tabs=['优先清单','转化复盘','报价与数据','调度设置','扩展连接']
+const tab=ref(tabs[0]), state=ref({}), cfg=ref({}), devices=ref([])
 const message=ref(''), saving=ref(false), days=ref(7), all=ref(false), page=ref(1)
 const kind=ref('quote'),drafts=ref({quote:'',sales:''}), data=ref(null)
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Stockholm'}).format(new Date())
@@ -132,7 +135,6 @@ async function poll(){
  state.value=info
  if(!cfg.value.days) cfg.value=structuredClone(info.settings)
  devices.value=list
- if(!list.some(d=>!d.paired)) code.value=''
  message.value=''
 }
 async function refresh(){
@@ -153,13 +155,14 @@ async function save(){
    ElMessage.success('计划已保存')
  }finally{saving.value=false}
 }
-async function issue(){
- code.value=(await http.post('/devices')).code
+async function restore(){
+ await connectExtension(auth,true)
  await poll()
 }
 async function revoke(id){
- if(!await ElMessageBox.confirm('撤销后该设备需重新配对。','确认撤销').catch(()=>false))return
+ if(!await ElMessageBox.confirm('撤销后该设备需重新授权。','确认撤销').catch(()=>false))return
  await http.delete('/devices/'+id)
+ await connectExtension(auth)
  await poll()
 }
 function download(name,rows){

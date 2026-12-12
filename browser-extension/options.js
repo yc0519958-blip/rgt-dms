@@ -77,18 +77,31 @@ function readRules() {
   }
 }
 
-async function load() {
-  const stored = await chrome.storage.local.get(['apiBase', 'deviceKey', 'rgtDropshipRules'])
-  $('apiBase').value = stored.apiBase || DEFAULTS.apiBase
-  fillRules(stored.rgtDropshipRules)
-  if (!stored.deviceKey) return setMsg('请先在选品中心生成配对码', false)
+let checking=false
+async function connection() {
+  if(checking) return
+  checking=true
+  const label=$('connection')
+  label.className='err'
   try {
-    const response = await fetch(stored.apiBase + '/api/auth/me', {
-      headers: { Authorization: 'Bearer ' + stored.deviceKey }, redirect: 'error', signal: AbortSignal.timeout(5000)
+    const stored=await chrome.storage.local.get(['apiBase','deviceKey'])
+    if(!stored.deviceKey) {
+      label.textContent='等待自动连接 · 请在本浏览器打开并登录 RGT 控制台'
+      return
+    }
+    const response=await fetch((stored.apiBase || DEFAULTS.apiBase)+'/api/auth/me',{
+      headers:{Authorization:'Bearer '+stored.deviceKey},redirect:'error',signal:AbortSignal.timeout(5000)
     })
-    if (!response.ok) return setMsg(response.status === 401 ? '授权已失效，请重新配对' : '服务暂不可用', false)
-    $('connection').textContent = '已连接 · ' + (await response.json()).data.username
-  } catch { setMsg('暂时离线，启动后端后自动重连', false) }
+    if(response.status===401) {
+      label.textContent='授权已失效 · 请在选品中心的扩展连接页重新授权'
+      return
+    }
+    if(!response.ok) throw Error()
+    const body=await response.json()
+    label.textContent='● 已自动连接 · '+body.data.username+' · '+chrome.runtime.getManifest().version
+    label.className='ok'
+  } catch {label.textContent='后端暂时离线 · 启动后自动重连'}
+  finally {checking=false}
 }
 
 function setMsg(text, ok) {
@@ -103,27 +116,14 @@ async function saveOnly() {
   setMsg('已保存筛选条件', true)
 }
 
-async function pair() {
-  const apiBase = $('apiBase').value.trim().replace(/\/$/, '') || DEFAULTS.apiBase
-  if (!['http://localhost:8080','http://127.0.0.1:8080'].includes(apiBase)) return setMsg('请使用本机 8080 后端', false)
-  const code = $('code').value.trim()
-  if (!code) return setMsg('请填写配对码', false)
-  $('loginBtn').disabled = true
-  try {
-    const resp = await fetch(apiBase + '/api/devices/pair', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({code})
-    })
-    const body = await resp.json()
-    if (!resp.ok || !body.data?.token) throw new Error(body.message || '配对失败')
-    await chrome.storage.local.set({apiBase, deviceKey:body.data.token})
-    $('code').value=''
-    setMsg('配对成功，已开启自动连接',true)
-    await load()
-  } catch (err) { setMsg(err.message, false) }
-  finally { $('loginBtn').disabled=false }
-}
-
-$('saveBtn').addEventListener('click', saveOnly)
-$('loginBtn').addEventListener('click', pair)
-load()
+$('saveBtn').addEventListener('click',saveOnly)
+$('openBtn').addEventListener('click',async()=>{
+  const tabs=await chrome.tabs.query({url:['http://localhost:5173/*','http://127.0.0.1:5173/*']})
+  if(tabs.length) {
+    await chrome.tabs.update(tabs[0].id,{active:true})
+    await chrome.windows.update(tabs[0].windowId,{focused:true})
+  } else await chrome.tabs.create({url:'http://127.0.0.1:5173/'})
+})
+chrome.storage.local.get('rgtDropshipRules').then(s=>fillRules(s.rgtDropshipRules))
+connection()
+setInterval(connection,5000)

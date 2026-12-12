@@ -47,11 +47,7 @@
 </head>
 <body>
   <h1>RGT 抓取插件设置</h1>
-  <label>后端地址</label>
-  <input id="apiBase" placeholder="http://localhost:8080" />
-  <label>设备配对码（仅首次连接）</label>
-  <input id="code" autocomplete="off" placeholder="从选品中心的设备页生成，5 分钟有效" />
-  <div id="connection" role="status"></div>
+  <div id="connection" role="status">正在检查自动连接…</div>
   <h1 style="margin-top:18px;font-size:15px">铺货筛选（类目/搜索页）</h1>
   <label for="priceCurrency">价格筛选币种</label>
   <select id="priceCurrency"></select>
@@ -70,20 +66,20 @@
   <label>在售卖家数上限（需卖家精灵数据）</label>
   <input id="maxSellerCount" type="number" min="0" step="1" />
   <div class="row">
-    <button id="loginBtn">配对设备</button>
+    <button id="openBtn">打开控制台</button>
     <button id="saveBtn" class="secondary">保存筛选</button>
   </div>
   <div id="msg"></div>
   <div class="hint">
     价格区间按币种分别保存。上下限均留空可关闭该币种的价格筛选。评分/评论优先读 Amazon 卡片，卖家精灵提供销量与卖家数参考。<br />
-配对后自动连接，无需保存账号密码。换电脑请重新配对。<br />
+在同一浏览器打开本机 RGT 控制台，登录后自动连接。更新扩展无需输入配对码。<br />
     1. 先启动 RGT 后端（8080）<br />
     2. DMS 可在 Edge；1688 图搜须在 <b>Chrome</b> 已登录 1688（MTOP 上传得 imageId 后直开结果）<br />
     3. 图搜结果页可自动抓前 3 条同款详情入库（也可点「抓取前3条」）<br />
     4. 打开 1688 详情：抓变体原价/成交价/阶梯价与属性运费进 attrs<br />
     5. 打开亚马逊详情页点「抓取数据」入库<br />
     6. 打开亚马逊类目/搜索页点「抓取本页」：卡片入候选数据；筛选结合价格、评分、评论、卖家精灵销量和卖家数，可复制清单<br />
-    7. 重新加载扩展后确认版本 ≥ 1.3.0
+    7. 重新加载扩展后确认版本 ≥ 1.8.1
   </div>
   <script src="amazon-markets.js"></script>
   <script src="options.js"></script>

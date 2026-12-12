@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "RGT 商品抓取",
-  "version": "1.8.0",
+  "version": "1.8.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv1nX412bipp7jq0+7PHqYpmg0VfdVXwqOvH004BDGenN/O9kQBqL0zlGAEe6jkj3FE38gS+Hy5V8Zh0EM9FUIe8urLuQsb8nu+pFhvQK136YHXil1dnjrpc2uxI2bP/HpAkVQVfsAF/CGB1EPvaxNRngS4LNZ8cKI+Qyi/OZtZyDKx/UX27MD9z1hnxUWT5AQllxLQwkNgQDrICAb+cpcB/Nnyg/MLA2Vni4Hgb1dBpld0ovQbnaw1MzghDzKnUMtnAo2OUArFOejzTOi9uwtiT1Gy7RT7lKroA/JT4M/5i5O/b04VK6wn1jvFZN71/pTGshgm92bS4Hta0lSi193wIDAQAB",
   "description": "亚马逊类目页铺货筛选、详情及 1688 抓取、ChatGPT 候选矩阵自动选品",
   "permissions": ["storage", "activeTab", "tabs", "scripting", "alarms", "downloads", "clipboardWrite", "clipboardRead", "notifications"],
   "web_accessible_resources": [
