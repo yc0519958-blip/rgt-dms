@@ -172,6 +172,7 @@
     </section>
 
     <el-dialog v-model="amazonBatchDialogVisible" title="批量搜索关键词" width="min(640px, calc(100vw - 32px))" destroy-on-close>
+      <MarketSelectionPlan v-if="form.site === 'US'" @use="useMarketPlan" />
       <p class="amazon-batch-help">每行一个关键词，最多 100 个。扩展管理搜索页并逐个执行采集任务。{{ waitSellerSprite ? '已勾选等待卖家精灵。' : '未勾选等待卖家精灵，将直接抓取 Amazon 原生字段。' }}</p>
       <p class="amazon-batch-count">{{ form.site || 'US' }} · 第 {{ normalizeAmazonPageRange().startPage }} 页至{{ normalizeAmazonPageRange().endPage ? '第 ' + normalizeAmazonPageRange().endPage + ' 页' : '末页' }} · {{ waitSellerSprite ? '等待卖家精灵' : '跳过卖家精灵' }}</p>
       <el-input
@@ -637,6 +638,8 @@
 </template>
 
 <script setup>
+import MarketSelectionPlan from '../market/MarketSelectionPlan.vue'
+import { mergeMarketKeywords } from '../market/selectionPlan.mjs'
 import { mergeCollectionJobs } from '../utils/collection-sync.mjs'
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -810,6 +813,14 @@ const amazonPageRange = reactive(loadAmazonPageRange())
 const waitSellerSprite = ref(loadWaitSellerSprite())
 const amazonBatchDialogVisible = ref(false)
 const amazonBatchKeywords = ref('')
+function useMarketPlan(directions) {
+  try {
+    amazonBatchKeywords.value = mergeMarketKeywords(amazonBatchKeywords.value, directions)
+    amazonPageRange.startPage = 1
+    amazonPageRange.endPage = 5
+    ElMessage.success('已加入关键词，可检查后提交采集')
+  } catch (e) { ElMessage.warning(e.message) }
+}
 const amazonBatchStarting = ref(false)
 const amazonBatch = ref(null)
 const batchDetailsExpanded = ref(true)
