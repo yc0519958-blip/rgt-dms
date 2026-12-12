@@ -65,7 +65,7 @@ function makeHarness() {
   const fills = []
   const missingIds = new Set()
   const alarms = new Map()
-  const local = storage({ apiBase: apiOrigin, token: bearer, username: 'test', password: 'test' })
+  const local = storage({ apiBase: apiOrigin, deviceKey: bearer })
   let session = storage()
 
   const seedMatrix = (batchId, ids, applied = false, skippedIds = [], rows = 3, cols = 6) => {

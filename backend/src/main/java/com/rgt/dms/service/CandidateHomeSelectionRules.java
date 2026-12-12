@@ -100,7 +100,9 @@ final class CandidateHomeSelectionRules {
         if (text == null || text.isBlank()) return null;
         boolean home = HOME_NICHE.matcher(text).find();
         boolean storage = STORAGE_WORD.matcher(text).find();
-        if (HARD_BAN.matcher(text).find()) return "命中禁售/危险品类关键词";
+        String checked = text.matches("(?is).*(laundry bags?|wash bags?|washing bags?|洗衣袋).*")
+                ? text.replaceAll("(?i)washing\\s*machine", "") : text;
+        if (HARD_BAN.matcher(checked).find()) return "命中禁售/危险品类关键词";
         if (MEDICINE_PRODUCT.matcher(text).find() && !storage) return "命中药品相关禁售";
         if (WEAPON_KNIFE.matcher(text).find()) return "命中刀具/武器相关";
         if (COSMETIC_WORD.matcher(text).find() && !home && !storage) {

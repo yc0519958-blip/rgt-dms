@@ -37,12 +37,14 @@ public class ExtensionIngestService {
     private final ImageSearchMatchService imageSearchMatchService;
     private final CandidateItemService candidateItemService;
     private final ObjectMapper objectMapper;
+    private final ListingHistory history;
 
     public ExtensionIngestService(RawProductRepository rawProductRepository,
                                   CleanPipelineService cleanPipelineService,
                                   ImageSearchMatchService imageSearchMatchService,
                                   CandidateItemService candidateItemService,
-                                  ObjectMapper objectMapper) {
+                                  ObjectMapper objectMapper, ListingHistory history) {
+        this.history = history;
         this.rawProductRepository = rawProductRepository;
         this.cleanPipelineService = cleanPipelineService;
         this.imageSearchMatchService = imageSearchMatchService;
@@ -87,6 +89,10 @@ public class ExtensionIngestService {
                 summary.put("destination", "candidate-data");
                 return summary;
             }
+            if (!history.remember(CandidateItemService.amazonSite(req),pid)) {
+                return Map.of("platform", Platform.AMAZON, "platformProductId",pid,
+                        "destination","history","skipped",true,"candidateUpserted",false);
+            }
             CandidateItem candidate = candidateItemService.upsertFromAmazonIngest(req);
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("platform", Platform.AMAZON);
@@ -105,6 +111,7 @@ public class ExtensionIngestService {
         raw.setPlatform(req.getPlatform());
         raw.setPlatformProductId(pid);
         if (req.getPlatform() == Platform.AMAZON) {
+            history.remember(CandidateItemService.amazonSite(req),pid);
             raw.setDirectCapturedAt(java.time.Instant.now());
             raw.setFromCandidate(false);
             raw.setCandidateSyncedAt(null);

@@ -14,7 +14,7 @@
         <input id="market-direction" v-model="direction" :required="entry === 'FOCUS'" maxlength="400" placeholder="例如：适合随身行李的旅行收纳。留空由 AI 自主发现。" />
         <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>Amazon US 找款 · 每词第 1–5 页</span><button :disabled="busy">{{ busy ? '正在建立…' : '启动选品小组' }}</button></footer>
       </form>
-      <p>通过已登录的 ChatGPT 网页分析。请启用新版 RGT 扩展，在扩展设置中连接当前系统。</p>
+      <p>通过已登录的 ChatGPT 网页分析。请在 <router-link to="/planner">选品中心</router-link> 配对扩展和配置每日调度。</p>
       <p v-if="feedback" role="status">{{ feedback }}</p>
       <p v-if="refreshError" role="alert" class="notice">{{ refreshError }}</p>
       <p v-if="error" role="alert" class="notice">{{ error }}</p>
@@ -30,8 +30,8 @@
           <div class="heading"><div><small>{{ stage(current) }} · {{ modeLabels[current.mode || 'US'] }}</small><h2>{{ market(current) }} · {{ title(current) }}</h2></div>
             <button v-if="['QUEUED', 'RESEARCHING'].includes(current.status)" class="quiet" :disabled="cancelling" @click="cancelRun(current.id)">取消研究任务</button>
             <router-link v-if="current.jobId" to="/crawl">查看采集台 →</router-link></div>
-          <small>任务编号 {{ current.id }}</small>
-          <p v-if="cards.length">共 {{ cards.length }} 个方向 · 试采 {{ countOutcome('DISPATCHED') }} · 观察 {{ countOutcome('OBSERVE') }} · 排除 {{ countOutcome('EXCLUDE') }} · 实际派单 {{ actions.terms?.length || 0 }} 个词</p>
+          <small>任务编号 {{ current.id }} <span v-if="current.pageBudget"> · 调度上限 {{ current.termBudget }} 词 / 每词 {{ current.pageBudget }} 页</span></small>
+          <p v-if="cards.length">共 {{ cards.length }} 个方向 · 试采 {{ countOutcome('DISPATCHED') }} · 取样 {{ countOutcome('SAMPLE') }} · 观察 {{ countOutcome('OBSERVE') }} · 排除 {{ countOutcome('EXCLUDE') }} · 实际派单 {{ actions.terms?.length || 0 }} 个词</p>
           <p v-if="current.status === 'OBSERVE' && countOutcome('OBSERVE')" class="notice">本次没有自动派单。观察方向仍需核实，可先手动找样，或补充报价和交期后再研究。</p>
           <p v-if="current.error" class="notice">{{ current.error }}</p>
           <p v-if="current.status === 'QUEUED' || current.status === 'RESEARCHING'">请保留研究对话页，扩展会读取回答并回传。如果对话页没有 RGT 市场选品提示，请先加载新版扩展。若标签页未打开或已关闭，<a :href="chatUrl(current.id)" target="_blank" rel="noopener noreferrer">重新打开 ChatGPT 研究</a>。</p>
@@ -150,7 +150,7 @@ const cancelling = ref(false)
 const labels={CANCELLED:'已取消',QUEUED:'等待打开 ChatGPT',RESEARCHING:'等待网页研究结果',OBSERVE:'结果已保存',DISPATCHED:'已派采集',FAILED:'任务失败'}
 const verdictLabels = { PASS: '通过', REVIEW: '待核查', EXCLUDE: '排除' }
 const policyLabels = { TRIAL_OK: '建议试采', REVIEW: '需人工核查', EXCLUDE: '排除' }
-const outcomeLabels = { EXCLUDE: '已排除', DISPATCHED: '已派试采', OBSERVE: '观察方向', DIRECTION_USED: '方向已用，本次跳过', NO_NEW_TERMS: '搜索词均已使用' }
+const outcomeLabels = { SAMPLE: '观察取样 · 待核价', LIMIT: '达到本轮上限', EXCLUDE: '已排除', DISPATCHED: '已派试采', OBSERVE: '观察方向', DIRECTION_USED: '方向已用，本次跳过', NO_NEW_TERMS: '搜索词均已使用' }
 const stages={PENDING:'等待扩展领取',CLAIMED:'已领取',RUNNING:'正在采集',PAUSED:'已暂停',SUCCESS:'已完成',COMPLETED:'已完成',FAILED:'采集失败'}
 const fields=[['demand','需求证据'],['competition','市场竞争'],['painPoint','买家痛点'],['differentiation','购买理由'],['shipping','直发核查']]
 const current=computed(()=>runs.value.find(r=>r.id===selected.value) || runs.value[0])

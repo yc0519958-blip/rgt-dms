@@ -8,18 +8,40 @@ import java.util.function.Predicate;
 public record ResearchDispatch(List<String> terms, List<String> skipped, List<Outcome> outcomes) {
     public record Outcome(String status, List<String> terms) {}
 
+    private static boolean eligibleSample(ResearchPlan.Direction d) {
+        if (!"REVIEW".equals(d.platformStatus()) || d.policyUrl()==null || d.policyUrl().isBlank()
+                || d.findings()==null || d.keywords()==null || d.keywords().isEmpty() || d.keywords().size()>10
+                || !("REVIEW".equals(d.findings().shippingVerdict()) || "PASS".equals(d.findings().shippingVerdict()))
+                || !("REVIEW".equals(d.findings().economicsVerdict()) || "PASS".equals(d.findings().economicsVerdict()))
+                || d.findings().localKeywords()==null || d.findings().localKeywords().isEmpty()
+                || d.sourceUrl()==null || d.sourceUrl().equals(d.policyUrl())
+                || !d.sourceUrl().matches("https://(www[.])?fyndiq[.]se/.+")
+                || d.keywords().stream().anyMatch(w -> w==null || !w.matches("[A-Za-z0-9][A-Za-z0-9 '&/-]{1,99}"))) return false;
+        try {
+            var date=java.time.LocalDate.parse(d.observedOn());
+            var today=java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+            return !date.isAfter(today) && !date.isBefore(today.minusDays(14));
+        } catch (RuntimeException ex) { return false; }
+    }
+
     static String normalize(String value) {
         return Normalizer.normalize(value, Normalizer.Form.NFKC).strip()
                 .toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
     }
 
     public static ResearchDispatch decide(ResearchPlan plan, boolean revisit, Predicate<String> used) {
+        return decide(plan, revisit, used, Integer.MAX_VALUE, false);
+    }
+
+    static ResearchDispatch decide(ResearchPlan plan, boolean revisit, Predicate<String> used,
+                                   int budget, boolean allowSample) {
         var terms = new LinkedHashSet<String>();
         var skipped = new LinkedHashSet<String>();
         var usedDirections = new HashSet<String>();
         var outcomes = new ArrayList<Outcome>();
         for (var direction : plan.directions()) {
-            if (!direction.trial()) {
+            boolean sample = allowSample && !direction.trial() && eligibleSample(direction);
+            if (!direction.trial() && !sample) {
                 outcomes.add(new Outcome("EXCLUDE".equals(direction.platformStatus()) ? "EXCLUDE" : "OBSERVE", List.of()));
                 continue;
             }
@@ -29,8 +51,13 @@ public record ResearchDispatch(List<String> terms, List<String> skipped, List<Ou
                 outcomes.add(new Outcome("DIRECTION_USED", List.of()));
                 continue;
             }
+            if (terms.size() >= budget) {
+                outcomes.add(new Outcome("LIMIT", List.of()));
+                continue;
+            }
             var selected = new ArrayList<String>();
             for (var raw : direction.keywords()) {
+                if (terms.size() >= budget || (sample && !selected.isEmpty())) break;
                 String term = normalize(raw);
                 if (terms.contains(term) || used.test("term:" + term)) skipped.add(term);
                 else {
@@ -39,7 +66,7 @@ public record ResearchDispatch(List<String> terms, List<String> skipped, List<Ou
                 }
             }
             if (!selected.isEmpty()) usedDirections.add(key);
-            outcomes.add(new Outcome(selected.isEmpty() ? "NO_NEW_TERMS" : "DISPATCHED", List.copyOf(selected)));
+            outcomes.add(new Outcome(selected.isEmpty() ? "NO_NEW_TERMS" : sample ? "SAMPLE" : "DISPATCHED", List.copyOf(selected)));
         }
         return new ResearchDispatch(List.copyOf(terms), List.copyOf(skipped), List.copyOf(outcomes));
     }

@@ -1793,7 +1793,7 @@
       const receipts = result.data?.items
       const expected = new Set(group.map(item => String(item.platformProductId || '').toUpperCase()))
       if (!Array.isArray(receipts) || receipts.length !== group.length || receipts.some(item =>
-        item?.destination !== 'candidate-data' || item.candidateId == null
+        !(item?.destination === 'candidate-data' && item.candidateId != null || item?.destination === 'history' && item.skipped === true)
           || !expected.delete(String(item.platformProductId || '').toUpperCase())
       )) {
         throw new Error('后端未确认写入候选数据，请检查 RGT 后端版本')

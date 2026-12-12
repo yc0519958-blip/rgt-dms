@@ -1,8 +1,6 @@
 const $ = (id) => document.getElementById(id)
 const DEFAULTS = {
-  apiBase: 'http://localhost:8080',
-  username: '',
-  password: ''
+  apiBase: 'http://localhost:8080'
 }
 const DROPSHIP_DEFAULTS = {
   minPrice: 8,
@@ -80,21 +78,17 @@ function readRules() {
 }
 
 async function load() {
-  const stored = await chrome.storage.local.get(['apiBase', 'token', 'username', 'password', 'rgtDropshipRules'])
+  const stored = await chrome.storage.local.get(['apiBase', 'deviceKey', 'rgtDropshipRules'])
   $('apiBase').value = stored.apiBase || DEFAULTS.apiBase
-  $('token').value = stored.token || ''
-  $('username').value = stored.username || ''
-  $('password').value = stored.password || ''
   fillRules(stored.rgtDropshipRules)
-
-  if (stored.token) {
-    setMsg('已连接系统账号', true)
-  } else if (stored.username && stored.password) {
-    setMsg('正在连接系统账号…', true)
-    await loginAndSave(true)
-  } else {
-    setMsg('请填写与 RGT 系统一致的账号密码后点击「重新连接」', false)
-  }
+  if (!stored.deviceKey) return setMsg('请先在选品中心生成配对码', false)
+  try {
+    const response = await fetch(stored.apiBase + '/api/auth/me', {
+      headers: { Authorization: 'Bearer ' + stored.deviceKey }, redirect: 'error', signal: AbortSignal.timeout(5000)
+    })
+    if (!response.ok) return setMsg(response.status === 401 ? '授权已失效，请重新配对' : '服务暂不可用', false)
+    $('connection').textContent = '已连接 · ' + (await response.json()).data.username
+  } catch { setMsg('暂时离线，启动后端后自动重连', false) }
 }
 
 function setMsg(text, ok) {
@@ -105,46 +99,31 @@ function setMsg(text, ok) {
 
 async function saveOnly() {
   if (!rememberRange()) return
-  await chrome.storage.local.set({
-    apiBase: $('apiBase').value.trim().replace(/\/$/, ''),
-    token: $('token').value.trim(),
-    username: $('username').value.trim(),
-    password: $('password').value,
-    rgtDropshipRules: readRules()
-  })
-  setMsg('已保存', true)
+  await chrome.storage.local.set({ rgtDropshipRules: readRules() })
+  setMsg('已保存筛选条件', true)
 }
 
-async function loginAndSave(silent) {
-  if (!rememberRange()) return
+async function pair() {
   const apiBase = $('apiBase').value.trim().replace(/\/$/, '') || DEFAULTS.apiBase
-  const username = $('username').value.trim()
-  const password = $('password').value
-  if (!username || !password) {
-    setMsg('请填写用户名和密码', false)
-    return
-  }
+  if (!['http://localhost:8080','http://127.0.0.1:8080'].includes(apiBase)) return setMsg('请使用本机 8080 后端', false)
+  const code = $('code').value.trim()
+  if (!code) return setMsg('请填写配对码', false)
+  $('loginBtn').disabled = true
   try {
-    const resp = await fetch(`${apiBase}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password })
+    const resp = await fetch(apiBase + '/api/devices/pair', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({code})
     })
     const body = await resp.json()
-    if (!resp.ok || !body.success) {
-      throw new Error(body.message || `登录失败 HTTP ${resp.status}`)
-    }
-    const token = body.data.token
-    $('token').value = token
-    $('apiBase').value = apiBase
-    $('username').value = username
-    await chrome.storage.local.set({ apiBase, token, username, password, rgtDropshipRules: readRules() })
-    setMsg(silent ? '已自动连接系统账号' : '登录成功，Token 已保存', true)
-  } catch (e) {
-    setMsg(e.message || String(e), false)
-  }
+    if (!resp.ok || !body.data?.token) throw new Error(body.message || '配对失败')
+    await chrome.storage.local.set({apiBase, deviceKey:body.data.token})
+    $('code').value=''
+    setMsg('配对成功，已开启自动连接',true)
+    await load()
+  } catch (err) { setMsg(err.message, false) }
+  finally { $('loginBtn').disabled=false }
 }
 
 $('saveBtn').addEventListener('click', saveOnly)
-$('loginBtn').addEventListener('click', () => loginAndSave(false))
+$('loginBtn').addEventListener('click', pair)
 load()

@@ -2,7 +2,6 @@ package com.rgt.dms.security;
 
 import com.rgt.dms.domain.entity.UserAccount;
 import com.rgt.dms.repository.UserAccountRepository;
-import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -18,10 +17,12 @@ import java.io.IOException;
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
 
+    private final DeviceAccess devices;
     private final JwtService jwtService;
     private final UserAccountRepository userAccountRepository;
 
-    public JwtAuthFilter(JwtService jwtService, UserAccountRepository userAccountRepository) {
+    public JwtAuthFilter(JwtService jwtService, UserAccountRepository userAccountRepository, DeviceAccess devices) {
+        this.devices = devices;
         this.jwtService = jwtService;
         this.userAccountRepository = userAccountRepository;
     }
@@ -33,8 +34,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         if (header != null && header.startsWith("Bearer ")) {
             String token = header.substring(7);
             try {
-                Claims claims = jwtService.parse(token);
-                String username = claims.getSubject();
+                String username = token.startsWith("device_") ? devices.identify(token,request.getServletPath())
+                        : jwtService.parse(token).getSubject();
                 if (username != null && SecurityContextHolder.getContext().getAuthentication() == null) {
                     UserAccount user = userAccountRepository.findByUsername(username).orElse(null);
                     if (user != null && Boolean.TRUE.equals(user.getEnabled())) {

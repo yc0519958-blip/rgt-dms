@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.*;
 import java.util.*;
 
 public interface ResearchRuns extends JpaRepository<ResearchRun,String> {
+    boolean existsByStatusIn(Collection<String> statuses);
     List<ResearchRun> findTop20ByOrderByCreatedAtDesc();
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

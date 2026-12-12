@@ -70,7 +70,9 @@ public class ResearchWorker {
         var active = lock(id);
         if (!awaitingReply(active)) return active;
         var plan = reply.reviewWebReply(sources, LocalDate.now(ZoneOffset.UTC), active.getMode());
-        var decision = ResearchDispatch.decide(plan, active.isRevisit(), key -> memory.existsById(memoryKey(active, key)));
+        var decision = ResearchDispatch.decide(plan, active.isRevisit(), key -> memory.existsById(memoryKey(active, key)),
+                active.getTermBudget()==null ? Integer.MAX_VALUE : active.getTermBudget(),
+                Boolean.TRUE.equals(active.getSampleAllowed()) && plan.directions().stream().noneMatch(ResearchPlan.Direction::trial));
         try {
             active.setPlanJson(json.writeValueAsString(plan));
             active.setActionsJson(json.writeValueAsString(decision));
@@ -89,7 +91,7 @@ public class ResearchWorker {
         req.setKeywords(decision.terms());
         req.setSite("US");
         req.setStartPage(1);
-        req.setEndPage(5);
+        req.setEndPage(active.getPageBudget()==null ? 5 : active.getPageBudget());
         req.setWaitSellerSprite(false);
         active.setJobId(((Number)jobs.create(req).get("id")).longValue());
         active.setStatus("DISPATCHED");

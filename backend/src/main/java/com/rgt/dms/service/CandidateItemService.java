@@ -47,12 +47,14 @@ public class CandidateItemService {
     private static final int VISUAL_HASH_THRESHOLD = 8;
 
     private final CandidateItemRepository candidateItemRepository;
+    private final ListingHistory history;
     private final RawProductRepository rawProductRepository;
     private final ObjectMapper objectMapper;
 
     public CandidateItemService(CandidateItemRepository candidateItemRepository,
                                 RawProductRepository rawProductRepository,
-                                ObjectMapper objectMapper) {
+                                ObjectMapper objectMapper, ListingHistory history) {
+        this.history = history;
         this.candidateItemRepository = candidateItemRepository;
         this.rawProductRepository = rawProductRepository;
         this.objectMapper = objectMapper;
@@ -147,6 +149,8 @@ public class CandidateItemService {
     public CandidateItem create(CandidateItemRequest req) {
         CandidateItem item = new CandidateItem();
         apply(item, req);
+        if (item.getPlatform()==Platform.AMAZON && item.getReferenceAsin()!=null)
+            history.remember(item.getSite(),item.getReferenceAsin());
         return candidateItemRepository.save(item);
     }
 
@@ -154,6 +158,8 @@ public class CandidateItemService {
     public CandidateItem update(Long id, CandidateItemRequest req) {
         CandidateItem item = get(id);
         apply(item, req);
+        if (item.getPlatform()==Platform.AMAZON && item.getReferenceAsin()!=null)
+            history.remember(item.getSite(),item.getReferenceAsin());
         return candidateItemRepository.save(item);
     }
 
@@ -207,6 +213,8 @@ public class CandidateItemService {
         String trimmed = note == null ? null : note.trim();
         item.setSelectionNote(trimmed == null || trimmed.isEmpty() ? null : trimmed);
         item.setSelectionCheckedAt(Instant.now());
+        if (item.getPlatform()==Platform.AMAZON && item.getReferenceAsin()!=null)
+            history.remember(item.getSite(),item.getReferenceAsin());
         return candidateItemRepository.save(item);
     }
 
@@ -683,7 +691,7 @@ public class CandidateItemService {
         item.setProductDirection(blankToNull(req.getProductDirection()));
     }
 
-    private static String amazonSite(ExtensionIngestRequest request) {
+    static String amazonSite(ExtensionIngestRequest request) {
         Map<String, Object> attrs = request.getAttrs() == null ? Map.of() : request.getAttrs();
         String site = blankToNull(asString(attrs.get("site")));
         String productUrl = blankToNull(request.getProductUrl());
@@ -702,6 +710,7 @@ public class CandidateItemService {
     @Transactional
     public List<String> recordSearchHits(String site, Collection<String> asins, String keyword) {
         if (site == null || site.isBlank()) throw new IllegalArgumentException("缺少 Amazon 站点");
+        if (asins==null || asins.isEmpty()) return List.of();
         String market = AmazonMarketplaces.normalizeSite(site);
         List<String> matched = new ArrayList<>();
         // Lock matches in a consistent order across overlapping page requests.
@@ -712,6 +721,8 @@ public class CandidateItemService {
                         matched.add(asin);
                     });
         }
+        for(String hit : history.hits(market,asins.stream().filter(java.util.Objects::nonNull).toList()))
+            if (!matched.contains(hit)) matched.add(hit);
         return matched;
     }
 
@@ -728,7 +739,9 @@ public class CandidateItemService {
         String normalizedSite = site == null || site.isBlank()
                 ? null
                 : AmazonMarketplaces.normalizeSite(site);
-        return candidateItemRepository.findExistingReferenceAsins(Platform.AMAZON, normalizedSite, normalized);
+        var ids = new LinkedHashSet<>(candidateItemRepository.findExistingReferenceAsins(Platform.AMAZON, normalizedSite, normalized));
+        ids.addAll(history.hits(normalizedSite, normalized));
+        return List.copyOf(ids);
     }
 
     /**
@@ -790,6 +803,7 @@ public class CandidateItemService {
             if (blankToNull(item.getLinkUrl()) == null) item.setLinkUrl(linkUrl);
             if (blankToNull(item.getSite()) == null) item.setSite(site);
             if (blankToNull(item.getCategory()) == null) item.setCategory(truncate(category, 200));
+            history.remember(item.getSite(),item.getReferenceAsin());
             return candidateItemRepository.save(item);
         }
 
@@ -808,6 +822,8 @@ public class CandidateItemService {
         if (isNew) {
             item.setSelectionGrade(SelectionGrade.PENDING);
         }
+        if (item.getPlatform()==Platform.AMAZON && item.getReferenceAsin()!=null)
+            history.remember(item.getSite(),item.getReferenceAsin());
         return candidateItemRepository.save(item);
     }
 

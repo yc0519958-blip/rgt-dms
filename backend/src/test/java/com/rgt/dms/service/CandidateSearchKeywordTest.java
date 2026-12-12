@@ -30,6 +30,9 @@ class CandidateSearchKeywordTest {
     @Autowired CandidateItemRepository repository;
     @Autowired EntityManager entityManager;
     @Autowired RawProductRepository raws;
+    @Autowired com.rgt.dms.repository.SeenListings seen;
+    private ListingHistory history;
+    @org.junit.jupiter.api.BeforeEach void initHistory() { history = new ListingHistory(seen,entityManager); }
     @Autowired ProductRepository products;
     @Autowired CategoryRuleRepository rules;
     @Autowired TagRepository tags;
@@ -44,8 +47,8 @@ class CandidateSearchKeywordTest {
     @Test
     void keepsEachSearchTermOnTheOriginalCandidateAndFiltersByWholeTerm() {
         ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
-        CandidateItemService candidates = new CandidateItemService(repository, null, mapper);
-        var ingest = new ExtensionIngestService(null, null, null, candidates, mapper);
+        CandidateItemService candidates = new CandidateItemService(repository, null, mapper, history);
+        var ingest = new ExtensionIngestService(null, null, null, candidates, mapper, history);
         var request = new ExtensionIngestRequest();
         request.setPlatform(Platform.AMAZON);
         request.setPlatformProductId("B000001234");
@@ -75,13 +78,15 @@ class CandidateSearchKeywordTest {
         assertEquals(java.util.List.of(id), candidates.selectionIds(Platform.AMAZON, null, SelectionGrade.PENDING, "sink rack"));
         assertEquals(1, candidates.deleteAllItems());
         assertEquals(0, repository.count());
+        assertEquals("history", search(ingest,request).get("destination"));
+        assertEquals(0, repository.count());
     }
 
     @Test
     void directCaptureIsVisibleAfterReloadAndIndependentOfSearch() {
         var mapper = new ObjectMapper().findAndRegisterModules();
         var service = new ExtensionIngestService(raws, null, null,
-                new CandidateItemService(repository, null, mapper), mapper);
+                new CandidateItemService(repository, null, mapper, history), mapper, history);
         var request = new ExtensionIngestRequest();
         request.setPlatform(Platform.AMAZON);
         request.setPlatformProductId("B000001234");
@@ -120,7 +125,7 @@ class CandidateSearchKeywordTest {
 
     @Test
     void recoversLegacySearchUrlsWithoutInventingTermsForDirectLinks() {
-        var candidates = new CandidateItemService(repository, null, new ObjectMapper());
+        var candidates = new CandidateItemService(repository, null, new ObjectMapper(), history);
         CandidateItem legacy = new CandidateItem();
         legacy.setPlatform(Platform.AMAZON);
         legacy.setTitle("Legacy");

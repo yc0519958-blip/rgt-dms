@@ -16,6 +16,9 @@ public class ResearchRun {
     private Instant createdAt;
     private Instant startedAt;
     private Long jobId;
+    private Integer termBudget;
+    private Integer pageBudget;
+    private Boolean sampleAllowed;
     private boolean revisit;
     @Column(columnDefinition="text") private String actionsJson;
     @Column(columnDefinition="text") private String planJson;

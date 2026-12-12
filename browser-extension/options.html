@@ -49,12 +49,9 @@
   <h1>RGT 抓取插件设置</h1>
   <label>后端地址</label>
   <input id="apiBase" placeholder="http://localhost:8080" />
-  <label>用户名</label>
-  <input id="username" placeholder="与 RGT 系统登录账号一致" autocomplete="username" />
-  <label>密码</label>
-  <input id="password" type="password" placeholder="在此填写，不会写入代码仓库" autocomplete="current-password" />
-  <label>Token（登录后自动填写）</label>
-  <input id="token" placeholder="JWT" />
+  <label>设备配对码（仅首次连接）</label>
+  <input id="code" autocomplete="off" placeholder="从选品中心的设备页生成，5 分钟有效" />
+  <div id="connection" role="status"></div>
   <h1 style="margin-top:18px;font-size:15px">铺货筛选（类目/搜索页）</h1>
   <label for="priceCurrency">价格筛选币种</label>
   <select id="priceCurrency"></select>
@@ -73,13 +70,13 @@
   <label>在售卖家数上限（需卖家精灵数据）</label>
   <input id="maxSellerCount" type="number" min="0" step="1" />
   <div class="row">
-    <button id="loginBtn">重新连接 / 换号</button>
-    <button id="saveBtn" class="secondary">仅保存</button>
+    <button id="loginBtn">配对设备</button>
+    <button id="saveBtn" class="secondary">保存筛选</button>
   </div>
   <div id="msg"></div>
   <div class="hint">
     价格区间按币种分别保存。上下限均留空可关闭该币种的价格筛选。评分/评论优先读 Amazon 卡片，卖家精灵提供销量与卖家数参考。<br />
-    首次使用请在上方填写系统账号密码并点「重新连接」；凭据仅保存在本机扩展存储。<br />
+配对后自动连接，无需保存账号密码。换电脑请重新配对。<br />
     1. 先启动 RGT 后端（8080）<br />
     2. DMS 可在 Edge；1688 图搜须在 <b>Chrome</b> 已登录 1688（MTOP 上传得 imageId 后直开结果）<br />
     3. 图搜结果页可自动抓前 3 条同款详情入库（也可点「抓取前3条」）<br />

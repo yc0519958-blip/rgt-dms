@@ -380,14 +380,14 @@ async function rememberAutorunToken(runId, token) {
 }
 
 async function autorunCredentials(run) {
-  const { apiBase } = await getConfig()
+  const { apiBase, token: device } = await getConfig()
   const storage = await chrome.storage.session.get(AUTORUN_TOKEN_KEY)
   const auth = storage[AUTORUN_TOKEN_KEY]
   const origin = new URL(apiBase)
   if (!['localhost', '127.0.0.1'].includes(origin.hostname) || origin.port !== '8080') {
     throw new Error('请在 RGT 扩展中将后端地址配置为本地 8080 端口')
   }
-  return { apiBase, pageToken: auth?.runId === run.runId ? auth.token : '' }
+  return { apiBase, pageToken: device || (auth?.runId === run.runId ? auth.token : '') }
 }
 
 async function autorunRequest(run, path, { method = 'GET', body, timeout = 15000 } = {}) {
@@ -413,7 +413,7 @@ async function autorunRequest(run, path, { method = 'GET', body, timeout = 15000
       const token = await ensureToken(true)
       return parseAutorunResponse(await request(token))
     }
-    throw new Error('RGT 登录已失效。请重新登录候选数据页后点「继续自动选品」。')
+    throw new Error('检查扩展设备配对和账号权限后点「继续自动选品」。')
   }
   return parseAutorunResponse(resp)
 }

@@ -2,9 +2,7 @@ importScripts('selection-autorun.js')
 importScripts('amazon-markets.js')
 
 const DEFAULTS = {
-  apiBase: 'http://localhost:8080',
-  username: '',
-  password: ''
+  apiBase: 'http://localhost:8080'
 }
 
 const VARIANT_TAB_TIMEOUT_MS = 25000
@@ -73,9 +71,10 @@ const imageSearchScrapeWaiters = new Map()
 const IMAGE_SEARCH_SCRAPE_WAIT_MS = 120000
 
 chrome.runtime.onInstalled.addListener(() => {
+  chrome.storage.local.remove(['token','username','password'])
   reloadProductTabs()
   reloadDmsTabs()
-  ensureToken().catch(() => {})
+  chrome.alarms.create('rgt-planner', { delayInMinutes: 0.1, periodInMinutes: 1 })
   startImageSearchPolling()
   startAmazonKeywordJobPolling()
   scheduleAmazonBatchUpdate()
@@ -83,7 +82,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onStartup.addListener(() => {
   reloadDmsTabs()
-  ensureToken().catch(() => {})
+  chrome.alarms.create('rgt-planner', { delayInMinutes: 0.1, periodInMinutes: 1 })
   startImageSearchPolling()
   startAmazonKeywordJobPolling()
   scheduleAmazonBatchUpdate()
@@ -94,6 +93,10 @@ startAmazonKeywordJobPolling()
 initializeAutorun()
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm?.name === 'rgt-planner') {
+    checkSchedule().catch(error => console.warn('调度连接暂不可用',error.message))
+    return
+  }
   if (alarm?.name === AMAZON_BATCH_ALARM) {
     scheduleAmazonBatchUpdate()
     return
@@ -792,43 +795,30 @@ async function PromiseAllSettledReload(tabs) {
 }
 
 async function getConfig() {
-  const stored = await chrome.storage.local.get(['apiBase', 'token', 'username', 'password'])
-  return {
-    apiBase: (stored.apiBase || DEFAULTS.apiBase).replace(/\/$/, ''),
-    token: stored.token || '',
-    username: stored.username || DEFAULTS.username,
-    password: stored.password || DEFAULTS.password
-  }
+  const stored = await chrome.storage.local.get(['apiBase','deviceKey'])
+  return { apiBase: stored.apiBase || DEFAULTS.apiBase, token:stored.deviceKey }
 }
 
-async function login(apiBase, username, password) {
-  let resp
-  try {
-    resp = await fetch(`${apiBase}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password })
-    })
-  } catch (_) {
-    throw new Error(`无法连接后端 ${apiBase}，请确认已启动`)
-  }
-  const body = await resp.json().catch(() => ({}))
-  if (!resp.ok || body.success === false) {
-    throw new Error(body.message || `登录失败 HTTP ${resp.status}`)
-  }
-  const token = body.data && body.data.token
-  if (!token) throw new Error('登录成功但未返回 Token')
-  await chrome.storage.local.set({ apiBase, token, username, password })
-  return token
-}
-
-async function ensureToken(force) {
+async function ensureToken() {
   const cfg = await getConfig()
-  if (!force && cfg.token) return cfg.token
-  if (!cfg.username || !cfg.password) {
-    throw new Error('请先在扩展「选项」页填写系统账号和密码')
+  if (!cfg.token) throw new Error('请先在选品中心配对扩展')
+  return cfg.token
+}
+
+async function checkSchedule() {
+  const { token } = await getConfig()
+  if (!token) return
+  if (AUTORUN_ACTIVE.has((await readAutorun())?.status)) return
+  if (['RUNNING','PAUSED'].includes((await getAmazonKeywordBatch())?.status)) return
+  const job = await apiPost('/api/planner/claim', {})
+  if (job?.reviewIds?.length) {
+    await autorunSerial(() => controlAutorun({type:'RGT_AUTORUN_START',ids:job.reviewIds,rows:3,cols:6}))
+    return
   }
-  return login(cfg.apiBase, cfg.username, cfg.password)
+  if (!job?.id) return
+  const url = 'https://chatgpt.com/#rgt-research=' + encodeURIComponent(job.id)
+  const tabs = await chrome.tabs.query({ url: 'https://chatgpt.com/*' })
+  if (!tabs.some(tab => tab.url === url || tab.pendingUrl === url)) await chrome.tabs.create({url,active:true})
 }
 
 async function apiRequest(method, path, payload, retried) {
@@ -846,17 +836,13 @@ async function apiRequest(method, path, payload, retried) {
   }
   let resp
   try {
-    resp = await fetch(`${apiBase}${path}`, opts)
+    resp = await fetch(`${apiBase}${path}`, { ...opts, redirect:'error', signal:AbortSignal.timeout(60000) })
   } catch (_) {
     throw new Error(`无法连接后端 ${apiBase}，请确认已启动`)
   }
 
-  if ((resp.status === 401 || resp.status === 403) && !retried) {
-    await chrome.storage.local.remove('token')
-    await ensureToken(true)
-    return apiRequest(method, path, payload, true)
-  }
-
+  if (resp.status === 401) throw new Error('设备授权失效，请到选品中心重新配对')
+  if (resp.status === 403) throw new Error('当前设备无此操作权限')
   const body = await resp.json().catch(() => ({}))
   if (!resp.ok || body.success === false) {
     throw new Error(body.message || `HTTP ${resp.status}`)

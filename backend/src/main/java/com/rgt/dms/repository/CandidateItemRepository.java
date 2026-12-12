@@ -37,6 +37,16 @@ public interface CandidateItemRepository extends JpaRepository<CandidateItem, Lo
             """)
     List<Long> keywordBackfillIds(Platform platform, long afterId, Pageable pageable);
 
+    @Query("""
+        select distinct c.id from CandidateItem c join c.searchKeywords k
+        where c.platform=com.rgt.dms.domain.enums.Platform.AMAZON and c.site='US'
+          and c.selectionGrade=com.rgt.dms.domain.enums.SelectionGrade.PENDING
+          and c.mainImageUrl is not null and trim(c.mainImageUrl)<>''
+          and c.createdAt>=:start and c.createdAt<=:finish and lower(k) in :terms order by c.id
+        """)
+    List<Long> scheduledCandidates(java.time.Instant start, java.time.Instant finish,
+                                    Collection<String> terms, Pageable pageable);
+
     String FILTERS = """
             FROM CandidateItem c
             WHERE (:platform IS NULL OR c.platform = :platform)
