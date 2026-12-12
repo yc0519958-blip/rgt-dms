@@ -46,6 +46,18 @@ public interface CandidateItemRepository extends JpaRepository<CandidateItem, Lo
         """)
     List<Long> scheduledCandidates(java.time.Instant start, java.time.Instant finish,
                                     Collection<String> terms, Pageable pageable);
+    @Query("""
+        select c.id from CandidateItem c
+        where c.platform=com.rgt.dms.domain.enums.Platform.AMAZON and c.site='US'
+          and c.selectionGrade=com.rgt.dms.domain.enums.SelectionGrade.PENDING
+          and c.referenceAsin is not null and length(c.referenceAsin)=10
+          and c.mainImageUrl is not null and trim(c.mainImageUrl)<>''
+          and (c.campaignId is null or c.campaignId<>:campaign)
+          and not exists(select p.asin from PickRecord p where p.asin=upper(c.referenceAsin))
+        order by c.id desc
+        """)
+    List<Long> availableForWeb(String campaign,Pageable page);
+
 
     String FILTERS = """
             FROM CandidateItem c

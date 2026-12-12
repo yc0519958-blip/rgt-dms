@@ -50,7 +50,7 @@ public class DeviceAccess {
     public String identify(String token,String path) {
         if (!(path.matches("/api/extension/[a-z0-9/-]+") || path.matches("/api/candidate-data/selection/(matrix|apply|files)(/[a-zA-Z0-9_./-]+)?")
                 || path.matches("/api/market-research/[a-f0-9-]{36}/(open|status|reply|progress)")
-                || path.equals("/api/planner/claim") || path.equals("/api/auth/me"))) return null;
+                || path.equals("/api/planner/work") || path.equals("/api/planner/claim") || path.equals("/api/auth/me"))) return null;
         var now=Instant.now();
         var device=devices.findByDigest(digest(token)).filter(d->d.paired && d.expires.isAfter(now)).orElse(null);
         if(device==null) return null;

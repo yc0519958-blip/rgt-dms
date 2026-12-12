@@ -24,7 +24,7 @@ import static org.mockito.Mockito.when;
 class CandidateItemServiceTest {
 
     private final CandidateItemRepository repository = mock(CandidateItemRepository.class);
-    private final CandidateItemService service = new CandidateItemService(repository, null, new ObjectMapper().findAndRegisterModules(), org.mockito.Mockito.mock(ListingHistory.class));
+    private final CandidateItemService service = new CandidateItemService(repository, null, new ObjectMapper().findAndRegisterModules(), org.mockito.Mockito.mock(ListingHistory.class), org.mockito.Mockito.mock(PickArchive.class));
 
     @Test
     void savesAmazonSourceFieldsAndKeepsEachMarketplaceSeparate() throws Exception {

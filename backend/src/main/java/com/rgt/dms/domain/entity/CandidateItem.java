@@ -81,6 +81,9 @@ public class CandidateItem {
 
     @Column(length = 64)
     private String selectionBatchId;
+    private String campaignId;
+    @Column(columnDefinition="text")
+    private String localCompetition;
 
     /** Same-looking main-image cluster label e.g. G01; null when not in a multi-item group. */
     @Column(length = 16)

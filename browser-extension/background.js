@@ -397,6 +397,11 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     sendResponse({ ok: false, error: '来源未授权' })
     return false
   }
+  if (message.type === 'RGT_DESK_WAKE') {
+    if (sender.id || sender.frameId!==0 || !sender.tab || !url.startsWith('http://')) return false
+    checkSchedule().then(()=>sendResponse({state:'ok'})).catch(()=>sendResponse({state:'offline'}))
+    return true
+  }
   if (message.type === 'RGT_DEVICE_STATUS' || message.type === 'RGT_DEVICE_CONNECT') {
     if (sender.id || sender.frameId!==0 || !sender.tab || !url.startsWith('http://')) return false
     linking=linking.then(()=>deviceLink(message,sender)).catch(()=>({state:'offline'}))
@@ -851,14 +856,30 @@ async function ensureToken() {
   return cfg.token
 }
 
-async function checkSchedule() {
+let checkingDesk
+function checkSchedule() {
+  if (!checkingDesk) checkingDesk=runDesk().finally(()=>{ checkingDesk=null })
+  return checkingDesk
+}
+
+async function runDesk() {
   const { token } = await getConfig()
   if (!token) return
-  if (AUTORUN_ACTIVE.has((await readAutorun())?.status)) return
-  if (['RUNNING','PAUSED'].includes((await getAmazonKeywordBatch())?.status)) return
-  const job = await apiPost('/api/planner/claim', {})
+  const run=await readAutorun()
+  const collecting=['RUNNING','PAUSED'].includes((await getAmazonKeywordBatch())?.status)
+  let job=await apiPost('/api/planner/work',{
+    wave:run?.deskWave, status:run?.status, cursor:run?.cursor || 0, collecting,
+    error:run?.status==='paused' ? String(run.error||'').slice(0,280) : ''
+  })
+  if (collecting || AUTORUN_ACTIVE.has(run?.status)) return
+  if (job?.legacy) job=await apiPost('/api/planner/claim',{})
   if (job?.reviewIds?.length) {
-    await autorunSerial(() => controlAutorun({type:'RGT_AUTORUN_START',ids:job.reviewIds,rows:3,cols:6}))
+    await autorunSerial(async()=>{
+      const current=await readAutorun()
+      if(job.wave && current?.deskWave===job.wave) return
+      await controlAutorun({type:'RGT_AUTORUN_START',ids:job.reviewIds,rows:3,cols:6,
+        deskWave:job.wave, direction:job.direction})
+    })
     return
   }
   if (!job?.id) return

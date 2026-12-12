@@ -48,12 +48,18 @@ public class CandidateItemService {
 
     private final CandidateItemRepository candidateItemRepository;
     private final ListingHistory history;
+    private final PickArchive archive;
+
+    void archiveGrade(CandidateItem item) {
+        archive.record(item, null);
+    }
     private final RawProductRepository rawProductRepository;
     private final ObjectMapper objectMapper;
 
     public CandidateItemService(CandidateItemRepository candidateItemRepository,
                                 RawProductRepository rawProductRepository,
-                                ObjectMapper objectMapper, ListingHistory history) {
+                                ObjectMapper objectMapper, ListingHistory history, PickArchive archive) {
+        this.archive = archive;
         this.history = history;
         this.candidateItemRepository = candidateItemRepository;
         this.rawProductRepository = rawProductRepository;
@@ -213,6 +219,7 @@ public class CandidateItemService {
         String trimmed = note == null ? null : note.trim();
         item.setSelectionNote(trimmed == null || trimmed.isEmpty() ? null : trimmed);
         item.setSelectionCheckedAt(Instant.now());
+        archiveGrade(item);
         if (item.getPlatform()==Platform.AMAZON && item.getReferenceAsin()!=null)
             history.remember(item.getSite(),item.getReferenceAsin());
         return candidateItemRepository.save(item);
@@ -472,6 +479,7 @@ public class CandidateItemService {
             raw.setCandidateSyncedAt(Instant.now());
             raw.setJobId(null);
             raw = rawProductRepository.save(raw);
+            archive.record(item, raw.getId());
 
             if (item.getId() != null) {
                 successIds.add(item.getId());
@@ -664,6 +672,7 @@ public class CandidateItemService {
             }
         }
         if (!toSave.isEmpty()) {
+            toSave.forEach(this::archiveGrade);
             candidateItemRepository.saveAll(toSave);
         }
         Map<String, Object> body = new LinkedHashMap<>();

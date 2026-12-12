@@ -1,6 +1,10 @@
 package com.rgt.dms.research;
 
 import com.rgt.dms.security.DeviceAccess;
+import com.rgt.dms.domain.entity.*;
+import com.rgt.dms.domain.enums.*;
+import com.rgt.dms.repository.PickRecords;
+import com.rgt.dms.service.CandidateItemService;
 import com.rgt.dms.repository.UserAccountRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,6 +25,143 @@ class PlannerIntegrationTest {
     @Autowired com.rgt.dms.service.AmazonKeywordBatchJobService jobs;
     @Autowired com.rgt.dms.repository.CandidateItemRepository candidates;
     @Autowired ResearchRuns runs;
+    @Autowired PickDesk desk;
+    @Autowired PickRecords records;
+    @Autowired CandidateItemService items;
+    @Autowired PickCampaigns campaigns;
+    @Autowired SelectionSchedules schedules;
+    private static final PickDesk.Pulse IDLE=new PickDesk.Pulse(null,null,0,null,false);
+
+    private CandidateItem seed(int index) {
+        var item=new CandidateItem();
+        item.setSite("US"); item.setPlatform(Platform.AMAZON);
+        item.setReferenceAsin("B%09d".formatted(index));
+        item.setMainImageUrl("https://example.org/"+index+".jpg");
+        item.setTitle("Tool "+index);
+        item.setSourceDataJson("{\"weight\":20,\"weightUnit\":\"g\",\"attrs\":{\"sellerCount\":3}}");
+        return candidates.save(item);
+    }
+
+    @Test void sixHundredUniqueApprovalsExcludeRejectionsAndSurviveSync() {
+        for(int i=1;i<=601;i++) seed(i);
+        var input=new PickDesk.Start(UUID.randomUUID(),"",600);
+        desk.start(input);
+        desk.start(input);
+        assertThrows(IllegalArgumentException.class,()->desk.start(new PickDesk.Start(UUID.randomUUID(),"",1)));
+        var now=Instant.now();
+        var wave=desk.step(IDLE,now);
+        var seen=new HashSet<Long>();
+        for(int size:new int[]{180,180,180,61}) {
+            var ids=(List<?>)wave.get("reviewIds");
+            assertEquals(size,ids.size());
+            assertTrue(desk.step(IDLE,now.plusSeconds(1)).isEmpty());
+            String key=(String)wave.get("wave");
+            assertTrue(desk.step(new PickDesk.Pulse(key,"paused",0,"登录",false),now).isEmpty());
+            assertTrue(desk.step(IDLE,now.plusSeconds(240)).isEmpty());
+            for(Object id:ids) {
+                assertTrue(seen.add((Long)id));
+                items.updateGrade((Long)id,seen.size()==1?SelectionGrade.DISQUALIFIED:SelectionGrade.QUALIFIED,"原因");
+            }
+            wave=desk.step(new PickDesk.Pulse(key,"completed",size,"",false),now);
+        }
+        assertTrue(wave.isEmpty());
+        assertEquals(601,seen.size());
+        assertNull(schedules.findById(1).orElseThrow().activeCampaign);
+        String id=input.requestId().toString();
+        assertEquals("DONE",campaigns.findById(id).orElseThrow().phase);
+        assertEquals(600,records.countByCampaignIdAndGrade(id,SelectionGrade.QUALIFIED));
+        assertEquals(1L,((Map<?,?>)desk.desk("excluded",0).getData()).get("total"));
+        var data=(Map<?,?>)desk.desk("today",0).getData();
+        assertEquals(600L,data.get("approved"));
+        var totals=(Map<?,?>)((List<?>)data.get("tasks")).getFirst();
+        assertEquals(600L,totals.get("passed"));
+        assertEquals(601L,totals.get("reviewed"));
+        var card=(PickRecord)((List<?>)data.get("items")).getFirst();
+        assertEquals("20 g",card.weight);
+        assertEquals("3",card.sellerCount);
+        var today=LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        assertEquals(600,desk.ready(today).getData().size());
+        assertEquals(1,items.syncQualifiedToClean(List.of(card.candidateId)).get("synced"));
+        assertNotNull(records.findById(card.asin).orElseThrow().rawId);
+        assertEquals(599,desk.ready(today).getData().size());
+        assertTrue(desk.quoteAsins().getData().contains(card.asin));
+        assertEquals(600L,((Map<?,?>)desk.desk("today",0).getData()).get("approved"));
+    }
+
+    @Test void scheduleRunsOnlyOnceAndKeepsOneItemFocus() throws Exception {
+        seed(14);
+        var zone=ZoneId.of("Asia/Shanghai");
+        var tomorrow=LocalDate.now(zone).plusDays(1);
+        var start=tomorrow.atTime(6,0).atZone(zone).toInstant();
+        desk.setPlan(new PickDesk.Plan("ONCE","06:00",tomorrow,"洗衣袋",1));
+        assertTrue(desk.step(IDLE,start.minusSeconds(1)).isEmpty());
+        var claim=desk.step(IDLE,start);
+        assertNotNull(claim.get("id"));
+        assertTrue(desk.step(IDLE,start.plusSeconds(30)).isEmpty());
+        assertEquals(claim,desk.step(IDLE,start.plusSeconds(181)));
+        assertTrue(worker.open((String)claim.get("id")).get("prompt").contains("洗衣袋"));
+        String id=schedules.findById(1).orElseThrow().activeCampaign;
+        assertEquals(1,campaigns.findById(id).orElseThrow().target);
+        desk.stop(id);
+        assertTrue(desk.step(IDLE,start.plusSeconds(250)).isEmpty());
+        assertTrue(desk.step(IDLE,start.plus(Duration.ofDays(1))).isEmpty());
+        assertTrue(planner.claim().getData() instanceof Map<?,?> m && m.isEmpty());
+    }
+
+    @Test void overdueResearchDoesNotBlockTheNextDay() {
+        var day=LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(1);
+        var start=day.atTime(6,0).atZone(ZoneId.of("Asia/Shanghai")).toInstant();
+        desk.setPlan(new PickDesk.Plan("DAILY","06:00",day,"洗衣袋",600));
+        String stale=(String)desk.step(IDLE,start).get("id");
+        worker.open(stale);
+        var tomorrow=start.plus(Duration.ofDays(1));
+        assertTrue(desk.step(IDLE,tomorrow).isEmpty());
+        assertEquals("CANCELLED",runs.findById(stale).orElseThrow().getStatus());
+        var next=desk.step(IDLE,tomorrow.plusSeconds(60));
+        assertNotNull(next.get("id"));
+        assertNotEquals(stale,next.get("id"));
+    }
+
+    @Test void focusedDeskReviewsOnlyNewMatchingResultsAndShowsCompetition() {
+        seed(75);
+        desk.start(new PickDesk.Start(UUID.randomUUID(),"洗衣袋",1));
+        var now=Instant.now();
+        String id=(String)desk.step(IDLE,now).get("id");
+        worker.open(id);
+        String source="https://fyndiq.se/test", policy="https://support.fyndiq.se/test";
+        var findings=new ResearchPlan.Findings("调查","反对","成本未知","询价","REVIEW","REVIEW",List.of("tvätt"),null);
+        var direction=new ResearchPlan.Direction("洗衣袋","需求","依据","当地竞品","痛点","理由","运费待核查",
+                source,LocalDate.now(ZoneOffset.UTC).toString(),List.of("wash bags"),false,"","","REVIEW","待询价",policy,findings);
+        var run=worker.apply(id,new ResearchPlan(List.of(direction)),Set.of(source,policy));
+        var match=seed(77);
+        match.addSearchKeyword("wash bags");
+        seed(78).addSearchKeyword("shoes");
+        candidates.flush();
+        jobs.complete(run.getJobId(),new com.rgt.dms.dto.AmazonKeywordBatchCompleteRequest());
+        var request=desk.step(IDLE,now.plusSeconds(90));
+        assertEquals(List.of(match.getId()),request.get("reviewIds"));
+        items.updateGrade(match.getId(),SelectionGrade.QUALIFIED,"轻薄");
+        assertTrue(records.findById(match.getReferenceAsin()).orElseThrow().competition.contains("当地竞品"));
+    }
+
+    @Test void dailyReplenishesAndDoesNotReofferAlreadyReviewedProducts() {
+        var first=seed(33);
+        var zone=ZoneId.of("Asia/Shanghai");
+        var day=LocalDate.now(zone).plusDays(1);
+        var start=day.atTime(8,0).atZone(zone).toInstant();
+        desk.setPlan(new PickDesk.Plan("DAILY","06:00",day,"",1));
+        var run=desk.step(IDLE,start);
+        assertEquals(List.of(first.getId()),run.get("reviewIds"));
+        assertEquals(run,desk.step(IDLE,start.plusSeconds(240)));
+        items.updateGrade(first.getId(),SelectionGrade.QUALIFIED,"通过");
+        var done=new PickDesk.Pulse((String)run.get("wave"),"completed",1,null,false);
+        assertTrue(desk.step(done,start.plusSeconds(280)).isEmpty());
+        seed(33);
+        var other=seed(40);
+        assertTrue(desk.step(done,start.plusSeconds(600)).isEmpty());
+        assertEquals(List.of(other.getId()),desk.step(done,start.plus(Duration.ofDays(1))).get("reviewIds"));
+    }
+
 
     @Test void observationSamplingFeedsOnlyFreshCandidatesToOneReview() throws Exception {
         var now=Instant.now();
@@ -70,6 +211,8 @@ class PlannerIntegrationTest {
         var owner=users.findByUsername("admin").orElseThrow().getId();
         var token=devices.pair(devices.issue(owner));
         assertEquals("admin",devices.identify(token,"/api/planner/claim"));
+        assertEquals("admin",devices.identify(token,"/api/planner/work"));
+        assertNull(devices.identify(token,"/api/planner/plan"));
         assertNull(devices.identify(token,"/api/devices"));
         devices.revoke(owner,devices.list(owner).getFirst().id());
         assertNull(devices.identify(token,"/api/planner/claim"));

@@ -47,7 +47,7 @@ class CandidateSearchKeywordTest {
     @Test
     void keepsEachSearchTermOnTheOriginalCandidateAndFiltersByWholeTerm() {
         ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
-        CandidateItemService candidates = new CandidateItemService(repository, null, mapper, history);
+        CandidateItemService candidates = new CandidateItemService(repository, null, mapper, history, mock(PickArchive.class));
         var ingest = new ExtensionIngestService(null, null, null, candidates, mapper, history);
         var request = new ExtensionIngestRequest();
         request.setPlatform(Platform.AMAZON);
@@ -86,7 +86,7 @@ class CandidateSearchKeywordTest {
     void directCaptureIsVisibleAfterReloadAndIndependentOfSearch() {
         var mapper = new ObjectMapper().findAndRegisterModules();
         var service = new ExtensionIngestService(raws, null, null,
-                new CandidateItemService(repository, null, mapper, history), mapper, history);
+                new CandidateItemService(repository, null, mapper, history, mock(PickArchive.class)), mapper, history);
         var request = new ExtensionIngestRequest();
         request.setPlatform(Platform.AMAZON);
         request.setPlatformProductId("B000001234");
@@ -125,7 +125,7 @@ class CandidateSearchKeywordTest {
 
     @Test
     void recoversLegacySearchUrlsWithoutInventingTermsForDirectLinks() {
-        var candidates = new CandidateItemService(repository, null, new ObjectMapper(), history);
+        var candidates = new CandidateItemService(repository, null, new ObjectMapper(), history, mock(PickArchive.class));
         CandidateItem legacy = new CandidateItem();
         legacy.setPlatform(Platform.AMAZON);
         legacy.setTitle("Legacy");

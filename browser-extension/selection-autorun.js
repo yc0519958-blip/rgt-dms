@@ -260,6 +260,8 @@ async function controlAutorun(message) {
     }
     const next = {
       runId: crypto.randomUUID(),
+      deskWave: message.deskWave || null,
+      deskDirection: String(message.direction || '').slice(0,180),
       revision: run?.revision || 0,
       status: 'preparing',
       ids: groups ? groups.flatMap(group => group.ids) : ids,
@@ -576,7 +578,9 @@ async function loadAutorunTask(run, matrix) {
     runId: run.runId,
     batchId: batch.batchId,
     createdAt: batch.createdAt,
-    prompt: (autorunKeywordPlan(run).keyword ? `当前搜索关键词：${autorunKeywordPlan(run).keyword}。\n` : '') + matrix.prompt,
+    prompt: (run.deskWave ? '目标市场为瑞典 Fyndiq，空运成本高，优先轻小扁平、可折叠、低售后。每个通过项说明具体用途和推荐理由；未通过说明排除原因。重量、运费和销量不可凭图估算。'
+      + (run.deskDirection ? '只保留符合这个方向的商品，其他标记未通过：' + run.deskDirection : '') + '\n' : '')
+      + (autorunKeywordPlan(run).keyword ? `当前搜索关键词：${autorunKeywordPlan(run).keyword}。\n` : '') + matrix.prompt,
     images,
     expectedIds: batch.expectedIds,
     ...autorunMatrixProtocol(matrix),
@@ -853,6 +857,7 @@ async function completeAutorunGroup(run, updated) {
   else if (run.status !== 'paused') run.status = 'preparing'
   await saveAutorun(run)
   if (run.status === 'preparing') wakeAutorun()
+  if (run.deskWave && run.status==='completed') void checkSchedule().catch(()=>{})
 }
 
 async function getAutorunTask(sender, observeOnly = false) {

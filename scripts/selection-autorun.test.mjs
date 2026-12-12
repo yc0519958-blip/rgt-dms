@@ -60,7 +60,8 @@ function makeHarness() {
   let worker
   const tabs = new Map()
   const matrices = new Map()
-  const requests = { matrix: [], read: [], apply: [], png: [] }
+  const requests = { matrix: [], read: [], apply: [], png: [], pulses: [] }
+  const work = []
   const dispatches = []
   const fills = []
   const missingIds = new Set()
@@ -88,6 +89,10 @@ function makeHarness() {
     if (path === '/api/auth/login') return json({ token: bearer })
     if (token !== `Bearer ${bearer}`) return json('Token expired', 401)
     if (path === '/api/extension/image-search-jobs/claim') return json(null)
+    if (path === '/api/planner/work') {
+      requests.pulses.push(body)
+      return json(work.shift() || {})
+    }
     if (path === routes + '/matrix') {
       requests.matrix.push(body)
       if (generationFailures > 0) {
@@ -283,6 +288,7 @@ function makeHarness() {
 
   startWorker()
   return {
+    work, pollDesk() { worker.onAlarm.emit({name:'rgt-planner'}) },
     startWorker, start, status, dmsMessage, selection, ratings, apply, waitRun, eventually, requests,
     dispatches, fills, missingIds, setDmsOpen, fireAlarm, alarms, addUnrelatedChat, seedMatrix,
     navigateSelectionTab(url) { tabs.get(dispatches.at(-1).id).url = url },
@@ -780,3 +786,25 @@ test(`end-to-end: ${firstCount + secondCount} candidates, keyword groups, render
   assert.equal(h.dispatches.length, cursors.length)
 })
 }
+
+test('desk passes the requested direction to the web task and advances only after a committed wave', async () => {
+  const h = makeHarness()
+  h.work.push({wave:'first',reviewIds:[16],direction:'轻薄洗衣袋'})
+  h.pollDesk()
+  h.pollDesk()
+  const first = await waiting(h,0)
+  assert.equal(h.requests.pulses.length,1)
+  const reply = await h.selection('GET_TASK')
+  assert.match(reply.task.prompt,/轻薄洗衣袋/)
+  assert.match(reply.task.prompt,/瑞典 Fyndiq/)
+  h.pollDesk()
+  await h.eventually(()=>h.requests.pulses.length===2,'working heartbeat')
+  assert.equal(h.requests.pulses.at(-1).wave,'first')
+  assert.equal(h.requests.pulses.at(-1).status,'waiting')
+  h.work.push({wave:'second',reviewIds:[17]})
+  assert.equal((await h.apply(first.batchId)).ok,true)
+  await h.waitRun(r=>r.status==='waiting' && r.batchId && r.batchId!==first.batchId,'next wave')
+  assert.equal(h.requests.pulses.at(-1).status,'completed')
+  assert.equal(h.requests.pulses.at(-1).cursor,1)
+  assert.deepEqual(h.requests.matrix.map(m=>m.candidateIds),[[16],[17]])
+})

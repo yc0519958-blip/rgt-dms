@@ -26,6 +26,8 @@ const productDetail = {
 
 const planner = { path: "planner", title: "选品中心", component: () => import("../views/PlannerView.vue"), menu: true }
 
+const analysis = { path: 'operations', title: '经营分析', component: () => import('../views/OperationsView.vue'), menu: true }
+
 const marketResearch = {
   path: 'market-research',
   title: '市场选品',
@@ -76,6 +78,7 @@ export const menuTree = [
     children: [productManage, product1688]
   },
   planner,
+  analysis,
   marketResearch,
   crawl,
   {
@@ -93,6 +96,7 @@ export const modules = [
   product1688,
   productDetail,
   planner,
+  analysis,
   marketResearch,
   crawl,
   clean,
@@ -103,4 +107,4 @@ export const modules = [
 
 export const menuModules = modules.filter((m) => m.menu)
 
-export const defaultHomePath = '/' + (menuModules[0]?.path || 'products')
+export const defaultHomePath = '/planner'

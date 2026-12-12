@@ -6,7 +6,7 @@ import http from './api/http'
 export const linkState = ref('checking')
 export const messages = {
   checking:'正在检测本机扩展…',
-  absent:'等待本机 RGT 扩展 1.8.1 或更高版本',
+  absent:'等待本机 RGT 扩展 1.9.0 或更高版本',
   offline:'连接暂不可用，系统会自动重试',
   connected:'已自动连接 · 正常更新无需重新授权',
   blocked:'设备已撤销或过期，需要重新授权',
@@ -23,6 +23,10 @@ function send(message) {
       resolve(runtime.lastError || !reply?.state ? {state:'absent'} : reply)
     })
   })
+}
+
+export async function wakeDesk() {
+  return send({type:'RGT_DESK_WAKE'})
 }
 
 let pending

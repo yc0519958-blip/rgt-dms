@@ -171,6 +171,7 @@ public class CandidateSelectionService {
             item.setSelectionNote(blankToNull(row.getNote()));
             item.setSelectionBatchId(null);
             item.setSelectionCheckedAt(now);
+            candidateItemService.archiveGrade(item);
             candidateItemRepository.save(item);
             updated++;
         }
@@ -222,6 +223,7 @@ public class CandidateSelectionService {
             item.setSelectionNote(blankToNull(row.getNote()));
             item.setSelectionBatchId(batchId);
             item.setSelectionCheckedAt(now);
+            candidateItemService.archiveGrade(item);
         }
         return new CandidateSelectionApplyResponse(ids.size(), batchId);
     }

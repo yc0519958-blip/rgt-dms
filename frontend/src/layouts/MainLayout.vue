@@ -49,7 +49,7 @@
         router
         class="top-menu"
         background-color="transparent"
-        :ellipsis="false"
+        :ellipsis="true"
       >
         <template v-for="item in menuTree" :key="item.key || item.path">
           <el-sub-menu v-if="item.children?.length" :index="'group-' + (item.key || item.title)">
@@ -302,6 +302,10 @@ function onLogout() {
 
 .main {
   padding: 18px;
+}
+@media (max-width: 680px) {
+  .header-right .user { display: none }
+  .main { padding: 10px }
 }
 </style>
 

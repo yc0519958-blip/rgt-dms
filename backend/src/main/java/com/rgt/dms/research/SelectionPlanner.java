@@ -40,7 +40,7 @@ public class SelectionPlanner implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         if (!schedules.existsById(1)) schedules.save(new SelectionSchedule());
     }
-    private Settings read(SelectionSchedule s) {
+    Settings read(SelectionSchedule s) {
         if (s.settings == null) return new Settings(false, Set.of(1,2,3,4,5,6,7),
                 "Asia/Shanghai", "08:00", 180, 4, 2, "", false, 0, 20, 30, 20);
         try { return json.readValue(s.settings, Settings.class); }
@@ -66,7 +66,7 @@ public class SelectionPlanner implements ApplicationRunner {
         schedules.locked().settings=json.writeValueAsString(cfg);
         return ApiResponse.ok(cfg);
     }
-    private boolean busy() {
+    boolean busy() {
         return runs.existsByStatusIn(List.of("QUEUED","RESEARCHING")) ||
                 jobs.countByStatusIn(EnumSet.of(AmazonKeywordBatchJobStatus.PENDING,
                 AmazonKeywordBatchJobStatus.CLAIMED,AmazonKeywordBatchJobStatus.RUNNING,
@@ -77,6 +77,7 @@ public class SelectionPlanner implements ApplicationRunner {
         var schedule=schedules.locked();
         var cfg=read(schedule);
         schedule.heartbeat=Instant.now();
+        if(schedule.workPlan!=null || schedule.activeCampaign!=null) return ApiResponse.ok(Map.of());
         if(cfg.enabled && cfg.autoGrade>0 && schedule.lastRun!=null && !schedule.lastRun.equals(schedule.reviewRun)) {
             var run=runs.findById(schedule.lastRun).orElse(null);
             if(run!=null && run.getJobId()!=null && run.getCreatedAt().isAfter(Instant.now().minus(Duration.ofDays(1)))) {
