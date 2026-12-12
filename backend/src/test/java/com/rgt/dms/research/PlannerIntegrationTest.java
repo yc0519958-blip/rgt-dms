@@ -225,6 +225,7 @@ class PlannerIntegrationTest {
         var board=ranking.board(campaigns.findById(id.toString()).orElseThrow(),date,planner.read(schedules.findById(1).orElseThrow()));
         assertEquals(12,board.rows().getFirst().score().factors().getFirst().points());
         assertEquals(source,board.rows().getFirst().score().source());
+        assertTrue(board.rows().stream().allMatch(row -> r.getId().equals(row.score().researchId())));
         assertEquals(2,board.counts().get(PickRanking.State.RESERVE));
     }
 

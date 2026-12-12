@@ -342,7 +342,7 @@ public class PickDesk {
                     if(d==null && Boolean.TRUE.equals(c.chinaFirst)) continue;
                     if(d!=null) {
                         item.setLocalCompetition(d.competition()==null?null:d.name()+" · "+d.observedOn()+" · "+d.competition());
-                        item.setMarketEvidence(encode(PickScoring.Market.from(d)));
+                        item.setMarketEvidence(encode(PickScoring.Market.from(d,c.researchId)));
                     }
                 }
                 item.setCampaignId(c.id); review.add(item.getId());

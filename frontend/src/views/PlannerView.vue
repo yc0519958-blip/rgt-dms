@@ -23,7 +23,7 @@
         <summary>店铺中国直发权限待核实 · 可先选商品</summary>
         <p>Fyndiq 公开发货说明要求欧洲备货。商户条款另有非欧盟供货附录。当前只评估品类与包裹，实际发货前请按店铺协议核实。</p>
         <div class="row">
-          <a href="https://support.fyndiq.se/zh-CN/support/solutions/articles/206000076125" target="_blank" rel="noopener noreferrer">发货说明 ↗</a>
+          <a href="https://support.fyndiq.se/zh-CN/support/solutions/articles/206000076125-%E5%A6%82%E4%BD%95%E5%8F%91%E8%B4%A7-" target="_blank" rel="noopener noreferrer">发货说明 ↗</a>
           <a href="https://support.fyndiq.se/en/support/solutions/articles/206000076111" target="_blank" rel="noopener noreferrer">商户条款附录 5 ↗</a>
         </div>
       </details>
@@ -145,6 +145,7 @@
                 <p><b>直发条件</b> {{p.verdict.score.fit.parcelBasis}}</p>
                 <a :href="p.verdict.score.fit.policy" target="_blank" rel="noopener noreferrer">核对平台规则 ↗</a>
               </div>
+              <router-link v-if="p.verdict.score.researchId" :to="researchLink(p.verdict.score)">本款调查 ↗</router-link>
               <details class="breakdown">
                 <summary><strong>{{p.verdict.score.points}}<small> / 100</small></strong> 查看评分依据</summary>
                 <div v-for="factor in p.verdict.score.factors" :key="factor.label">

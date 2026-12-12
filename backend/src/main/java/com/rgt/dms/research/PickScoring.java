@@ -9,12 +9,12 @@ import com.rgt.dms.research.TradeController.Entry;
 final class PickScoring {
     private PickScoring() {}
 
-    record Market(String direction,String source,String day,ResearchPlan.Signals signals,String policy) {
+    record Market(String direction,String source,String day,ResearchPlan.Signals signals,String policy,String researchId) {
         Market(String direction,String source,String day,ResearchPlan.Signals signals){
-            this(direction,source,day,signals,null);
+            this(direction,source,day,signals,null,null);
         }
-        static Market from(ResearchPlan.Direction d) {
-            return new Market(d.name(),d.sourceUrl(),d.observedOn(),d.findings()==null?null:d.findings().signals(),d.policyUrl());
+        static Market from(ResearchPlan.Direction d,String researchId) {
+            return new Market(d.name(),d.sourceUrl(),d.observedOn(),d.findings()==null?null:d.findings().signals(),d.policyUrl(),researchId);
         }
         boolean hasPolicy() {
             return !Objects.equals(source,policy) && ResearchPlan.officialPolicy(policy,
@@ -61,7 +61,7 @@ final class PickScoring {
     record Fit(String direction,String productBasis,String parcelBasis,String policy) {}
     record Factor(String label,int points,int max,String basis){}
     record Score(int points,List<Factor> factors,List<String> hold,List<String> verify,Cost cost,
-                 String source,String observedOn,String family,String manualSource,String manualDay,Fit fit) {
+                 String source,String observedOn,String family,String manualSource,String manualDay,Fit fit,String researchId) {
         boolean awaitingQuoteOnly(){
             return fit!=null && hold.isEmpty() && verify.size()==1 && (cost==null || cost.freight()<=0)
                     && Set.of("待核价","更新14天内报价","复核实际运费").contains(verify.getFirst());
@@ -148,6 +148,6 @@ final class PickScoring {
         parts.add(new Factor("未来60天",Math.max(0,season),5,detail(season,s==null?null:s.seasonBasis())));
         return new Score(parts.stream().mapToInt(Factor::points).sum(),parts,hold,verify,cost,
                 recent?market.source():null,recent?market.day():null,family,
-                userSource?manual.source():null,userSource?manual.day():null,fit);
+                userSource?manual.source():null,userSource?manual.day():null,fit,market==null?null:market.researchId());
     }
 }
