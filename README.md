@@ -2,7 +2,7 @@
 
 多平台商品数据采集 → 清洗归类标记 → 检索管理。
 
-日常铺货请从 [选品中心](http://localhost:5173/planner) 启动，支持试选 1 款、按方向找款和每日预约。综合排名按七项证据评分，待补资料的商品单列。核价与转化复盘在经营分析中完成。详见 [综合排名版更新与选品操作](docs/sweden-operations.md)。
+打开 [选品中心](http://localhost:5173/planner)，填数量和可选方向即可启动。网页小组先调查 Fyndiq 瑞典市场，再从 Amazon US 找款，筛选适合中国直发的商品并综合排名。店铺直发权限待核实。详见 [中国直发候选版更新与操作](docs/sweden-operations.md)。
 
 ## 技术栈
 - 后端：Java 21 / Spring Boot 3 / JPA / JWT / H2（本地）或 PostgreSQL

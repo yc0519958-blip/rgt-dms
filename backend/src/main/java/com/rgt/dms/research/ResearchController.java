@@ -17,8 +17,11 @@ public class ResearchController {
         this.worker = worker;
     }
 
-    @GetMapping public ApiResponse<?> list() {
-        return ApiResponse.ok(Map.of("runs", runs.findTop20ByOrderByCreatedAtDesc()));
+    @GetMapping public ApiResponse<?> list(@RequestParam(required=false) UUID include) {
+        var recent=new ArrayList<>(runs.findTop20ByOrderByCreatedAtDesc());
+        if(include!=null && recent.stream().noneMatch(r->include.toString().equals(r.getId())))
+            runs.findById(include.toString()).ifPresent(recent::add);
+        return ApiResponse.ok(Map.of("runs",recent));
     }
 
     public record Request(@NotNull UUID requestId, @NotNull @Size(max=400) String direction, boolean revisit, ResearchMode mode) {}

@@ -69,10 +69,11 @@ public class ResearchWorker {
     public ResearchRun apply(String id, ResearchPlan reply, Set<String> sources) {
         var active = lock(id);
         if (!awaitingReply(active)) return active;
-        var plan = reply.reviewWebReply(sources, LocalDate.now(ZoneOffset.UTC), active.getMode());
+        boolean chinaFirst=Boolean.TRUE.equals(active.getChinaFirst());
+        var plan = reply.reviewWebReply(sources,LocalDate.now(ZoneOffset.UTC),active.getMode(),chinaFirst);
         var decision = ResearchDispatch.decide(plan, active.isRevisit(), key -> memory.existsById(memoryKey(active, key)),
                 active.getTermBudget()==null ? Integer.MAX_VALUE : active.getTermBudget(),
-                Boolean.TRUE.equals(active.getSampleAllowed()) && plan.directions().stream().noneMatch(ResearchPlan.Direction::trial));
+                Boolean.TRUE.equals(active.getSampleAllowed()) && plan.directions().stream().noneMatch(ResearchPlan.Direction::trial),chinaFirst);
         try {
             active.setPlanJson(json.writeValueAsString(plan));
             active.setActionsJson(json.writeValueAsString(decision));

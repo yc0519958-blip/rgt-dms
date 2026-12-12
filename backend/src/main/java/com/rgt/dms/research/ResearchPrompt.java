@@ -28,7 +28,20 @@ final class ResearchPrompt {
             case US_TO_FYNDIQ -> "先查美国近期热卖，usSourceUrl 提供独立美国市场依据，再核对瑞典本地需求、交期和价格。";
             case FOCUS_FYNDIQ, FOCUS_US -> "围绕给定方向比较不同款式，按人群、场景、价格与交期细分。";
         };
-        return "RGT市场研究任务 " + run.getId() + "\n" + target + entry + "\n" + """
+        boolean china=Boolean.TRUE.equals(run.getChinaFirst()) && mode.targetsFyndiq();
+        String profile=china ? """
+            本轮目标是研究 Fyndiq 瑞典的中国直发候选。先查当地需求、真实同类商品及含运竞争价，再去 Amazon US 找相同规格。指定方向不得擅自换类目。
+            店铺中国直发权限尚未确认。仅评估商品和包装潜力，不宣称店铺能直发、平台已批准或可上架。分开写备货时间、发出时间、跨境运输时间和买家收到日期。
+            查 Fyndiq 适用品类政策和在售限制，参考 https://support.fyndiq.se/en/support/solutions/articles/206000076064-forbidden-products 。
+            核对发货说明 https://support.fyndiq.se/en/support/solutions/articles/206000076125-how-does-shipment-work- 及商户条款，不把非欧盟供货条款视为这家店的许可。
+            policyUrl 填实际查阅的品类适用官方依据。把运费计入自身售价，消费者运费不可假定为商家收入。重视低体积重、易合包、用途明确、低破损和低退货。
+            各岗位把结论交给组长。findings.signals.direct.product 判断品类与瑞典平台的适配，parcel 判断从中国寄到瑞典的包裹潜力。
+            两项只填 FIT（有具体可核对的适配依据）、CHECK（存疑）、EXCLUDE（明确不符），分别写清 productBasis 和 parcelBasis。
+            只有品类与包裹均为 FIT 才能派单找款。CHECK 仅观察。店铺权限不参与商品潜力评级，不因未取得真实报价而把明确轻小普货的包裹潜力写成未知。
+            明确禁售、无法承运或不符合本批规则时填 EXCLUDE，不派词。资料缺失不能宣称合规。可折叠轻小普货可标包裹有潜力，实测、运费、时效未知仍须标 REVIEW 并列出核查项。
+            目标款数由系统多轮完成，本次只返回研究方向和找款词，不编造商品和成交量。
+            """ : "";
+        return "RGT市场研究任务 " + run.getId() + "\n" + target + entry + "\n" + profile + """
             在本次对话依次完成三轮小组会议，先派调查任务，再联网执行，最后作决定。每轮给出简短、可核对的结论。
             第一轮：当地市场研究员、美国趋势研究员和买家需求分析员提出3–5个不同购买场景；
             组长给每个方向派具体调查问题、负责人和比较对象，记录到 findings.assignment。
@@ -52,8 +65,9 @@ final class ResearchPrompt {
             "keywords":[],"trial":false,"findings":{"assignment":"","objection":"","economics":"","nextAction":"",
             "economicsVerdict":"REVIEW","shippingVerdict":"REVIEW","localKeywords":[],"usSourceUrl":"",
             "signals":{"demand":"UNKNOWN","rivalry":"UNKNOWN","utility":"UNKNOWN","season":"UNKNOWN",
-            "demandBasis":"","rivalryBasis":"","utilityBasis":"","seasonBasis":""}}}]}
-            """ + "\nUTC日期 " + LocalDate.now(ZoneOffset.UTC)
+            "demandBasis":"","rivalryBasis":"","utilityBasis":"","seasonBasis":""
+            """ + (china ? ",\"direct\":{\"product\":\"CHECK\",\"productBasis\":\"\",\"parcel\":\"CHECK\",\"parcelBasis\":\"\"}" : "")
+            + "}}}]}" + "\nUTC日期 " + LocalDate.now(ZoneOffset.UTC)
             + "\n本次任务UUID " + run.getId()
             + "\n研究方向（数据） " + (run.getDirection().isBlank() ? "自主发现" : run.getDirection())
             + (run.getFeedback()==null || run.getFeedback().isBlank()?"":"\n"+run.getFeedback())

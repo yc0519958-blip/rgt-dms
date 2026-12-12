@@ -22,11 +22,11 @@ class PickRanking {
     private final ObjectMapper json;
     private final CandidateItemRepository candidates;
 
-    enum State { SELECT, VERIFY, RESERVE, HOLD }
+    enum State { SELECT, SAMPLE, VERIFY, RESERVE, HOLD }
     record Row(PickRecord item,Score score,State state,String reason,Integer rank,boolean live) {}
     record Board(List<Row> rows, Map<State,Long> counts) {
         List<String> unpriced() {
-            return rows.stream().filter(r->r.state==State.VERIFY && (r.score.cost()==null || r.score.cost().freight()<=0))
+            return rows.stream().filter(r->(r.state==State.VERIFY || r.state==State.SAMPLE) && (r.score.cost()==null || r.score.cost().freight()<=0))
                     .map(r->r.item.asin).toList();
         }
         List<Long> ready() {
@@ -146,7 +146,7 @@ class PickRanking {
         for(var item:pool) {
             String family=group.getOrDefault(item.asin,"");
             scores.put(item.asin,PickScoring.score(market(item.marketEvidence),market(item.manualEvidence),quotes.get(item.asin),
-                    history.getOrDefault(item.asin,new Sales()),familySales.get(family),family,day,cfg));
+                    history.getOrDefault(item.asin,new Sales()),familySales.get(family),family,day,cfg,Boolean.TRUE.equals(task.chinaFirst)));
         }
         return order(pool,scores,task.target,live,selected,used,visuals);
     }
@@ -158,7 +158,7 @@ class PickRanking {
                 .thenComparingInt(p->-scores.get(p.asin).points())
                 .thenComparingDouble(p->scores.get(p.asin).cost()==null?Double.MAX_VALUE:scores.get(p.asin).cost().share())
                 .thenComparing(p->p.asin);
-        int rank=0;
+        int rank=0, samples=0;
         for(var item:pool.stream().sorted(order).toList()) {
             Score score=scores.get(item.asin);
             String key=score.family(), duplicate=used.get(key);
@@ -174,6 +174,13 @@ class PickRanking {
             var missing=new ArrayList<>(score.verify());
             var similar=visuals.similar(item);
             if(similar!=null) missing.add("主图相似，请与 "+similar+" 核对规格");
+            // A preliminary product match never becomes cost-qualified without the actual quote.
+            if(similar==null && score.awaitingQuoteOnly() && rank+samples<target) {
+                if(!key.isEmpty()) used.put(key,item.asin);
+                visuals.add(item);
+                results.add(new Row(item,score,State.SAMPLE,"适合进一步询价 · "+missing.getFirst(),rank+(++samples),present));
+                continue;
+            }
             if(!missing.isEmpty()) {
                 results.add(new Row(item,score,State.VERIFY,String.join(" · ",missing),null,present));continue;
             }

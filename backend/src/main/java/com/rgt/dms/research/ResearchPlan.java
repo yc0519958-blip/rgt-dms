@@ -6,8 +6,21 @@ import java.util.*;
 
 /** Evidence is a market signal. A listing's rank alone is not a conversion metric. */
 public record ResearchPlan(List<Direction> directions) {
+    /** Product-level screening, never an authorization for a merchant to ship from China. */
+    public record Direct(String product, String productBasis, String parcel, String parcelBasis) {
+        boolean excluded(){return "EXCLUDE".equals(product) || "EXCLUDE".equals(parcel);}
+        boolean supported(){
+            return "FIT".equals(product) && "FIT".equals(parcel)
+                    && productBasis!=null && !productBasis.isBlank() && parcelBasis!=null && !parcelBasis.isBlank();
+        }
+    }
     public record Signals(String demand, String rivalry, String utility, String season,
-                          String demandBasis, String rivalryBasis, String utilityBasis, String seasonBasis) {}
+                          String demandBasis, String rivalryBasis, String utilityBasis, String seasonBasis, Direct direct) {
+        public Signals(String demand,String rivalry,String utility,String season,String demandBasis,String rivalryBasis,
+                       String utilityBasis,String seasonBasis) {
+            this(demand,rivalry,utility,season,demandBasis,rivalryBasis,utilityBasis,seasonBasis,null);
+        }
+    }
 
     public record Findings(String assignment, String objection, String economics, String nextAction,
                            String economicsVerdict, String shippingVerdict, List<String> localKeywords, String usSourceUrl, Signals signals) {
@@ -22,12 +35,13 @@ public record ResearchPlan(List<Direction> directions) {
                             String sourceUrl, String observedOn, List<String> keywords, boolean trial,
                             String communityUrl, String communityInsight, String platformStatus,
                             String platformReason, String policyUrl, Findings findings) {
+        Direct direct(){return findings==null || findings.signals==null?null:findings.signals.direct;}
         Direction reviewed(boolean eligible, String check, Set<String> sources, String policy) {
-            boolean excluded = "EXCLUDE".equals(platformStatus) || findings != null &&
+            boolean excluded = direct()!=null && direct().excluded() || "EXCLUDE".equals(platformStatus) || findings != null &&
                     ("EXCLUDE".equals(findings.shippingVerdict) || "EXCLUDE".equals(findings.economicsVerdict));
             String verdict = excluded ? "EXCLUDE" : check.isEmpty() ? platformStatus : "REVIEW";
             return new Direction(name, need, demand, competition, painPoint, differentiation, shipping,
-                    cited(sourceUrl, sources), observedOn, keywords, eligible, cited(communityUrl, sources),
+                    cited(sourceUrl, sources), observedOn, keywords, eligible && !excluded, cited(communityUrl, sources),
                     communityInsight, verdict,
                     check.isEmpty() ? platformReason : check, policy,
                     findings == null ? null : new Findings(findings.assignment, findings.objection, findings.economics,
@@ -39,7 +53,7 @@ public record ResearchPlan(List<Direction> directions) {
         return url != null && safeUrl(url) && sources.contains(url) ? url : "";
     }
 
-    private static String officialPolicy(String url, Set<String> sources, boolean fyndiq) {
+    static String officialPolicy(String url, Set<String> sources, boolean fyndiq) {
         if (cited(url, sources).isEmpty()) return "";
         URI uri = URI.create(url);
         var hosts = fyndiq ? Set.of("fyndiq.se", "support.fyndiq.se", "www.fyndiq.se", "merchant.fyndiq.se")
@@ -50,6 +64,9 @@ public record ResearchPlan(List<Direction> directions) {
 
     /** An unsupported recommendation may be displayed but must never create a collection job. */
     ResearchPlan reviewWebReply(Set<String> sources, LocalDate today, ResearchMode mode) {
+        return reviewWebReply(sources,today,mode,false);
+    }
+    ResearchPlan reviewWebReply(Set<String> sources, LocalDate today, ResearchMode mode, boolean chinaFirst) {
         if (directions == null || directions.isEmpty() || directions.size() > 10)
             throw new IllegalArgumentException("方案需要一至十个方向");
         var reviewed = new ArrayList<Direction>();
@@ -61,6 +78,14 @@ public record ResearchPlan(List<Direction> directions) {
                     && d.platformReason != null && !d.platformReason.isBlank() && !policy.isEmpty();
             String check = d.trial && !eligible && "TRIAL_OK".equals(d.platformStatus)
                     ? "未能核对目标市场的适用官方规则和审核说明，已转为观察。" : "";
+            if(d.direct()!=null && d.direct().excluded()) {
+                reviewed.add(d.reviewed(false,"平台品类或包裹条件不适合中国直发，排除该方向。",sources,policy));
+                continue;
+            }
+            if(chinaFirst && eligible && (d.direct()==null || !d.direct().supported())) {
+                eligible=false;
+                check="平台品类或中国直发包裹依据不足，仅作观察。";
+            }
             if (eligible && mode != null) {
                 var f = d.findings;
                 if (f == null || Arrays.asList(f.assignment, f.objection, f.economics, f.nextAction).stream()

@@ -43,6 +43,12 @@
             <div class="heading"><h3>{{ item.name }}</h3><b>{{ outcomeLabels[outcomeAt(index)] || (item.trial ? '建议试采' : '观察方向') }}</b></div>
             <p>{{ item.need }}</p>
             <p v-if="item.findings?.nextAction"><strong>组长决定</strong> · {{ item.findings.nextAction }}</p>
+            <div v-if="current.chinaFirst && item.findings?.signals?.direct" class="sample">
+              <p><strong>Fyndiq 品类 · {{directLabel(item.findings.signals.direct,'product')}}</strong> {{item.findings.signals.direct.productBasis}}</p>
+              <p><strong>中国直发包裹 · {{directLabel(item.findings.signals.direct,'parcel')}}</strong> {{item.findings.signals.direct.parcelBasis}}</p>
+              <small>仅评估商品，店铺中国直发权限待核实。</small>
+            </div>
+            <p v-else-if="current.chinaFirst">缺少平台品类或中国直发包裹依据，本轮未自动派单。</p>
             <p v-if="item.findings?.objection"><strong>主要异议</strong> · {{ item.findings.objection }}</p>
             <p v-if="item.findings?.localKeywords?.length">瑞典语核查词 · {{ item.findings.localKeywords.join('、') }}</p>
             <section v-if="outcomeAt(index) === 'OBSERVE' && item.keywords?.length" class="sample">
@@ -84,6 +90,7 @@
 </template>
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import {useRoute} from 'vue-router'
 import http from '../api/http'
 import ResearchRecovery from './ResearchRecovery.vue'
 const entry = ref('FYNDIQ'), destination = ref('US'), checking = ref(false)
@@ -145,7 +152,13 @@ async function reviewTrial(run, item, terms) {
   } catch (e) { error.value = e.response?.data?.message || e.message || '读取候选结果失败' }
   finally { checking.value = false }
 }
-const revisit=ref(false), direction=ref(''), runs=ref([]), selected=ref(''), busy=ref(false), error=ref(''), job=ref(null)
+const runQuery=useRoute().query.run
+const include=typeof runQuery==='string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(runQuery)?runQuery:undefined
+function directLabel(direct, key) {
+  if (direct[key] === 'EXCLUDE') return '排除'
+  return direct[key] === 'FIT' && direct[key + 'Basis']?.trim() ? '初筛适配' : '待核实'
+}
+const revisit=ref(false), direction=ref(''), runs=ref([]), selected=ref(include || ''), busy=ref(false), error=ref(''), job=ref(null)
 const cancelling = ref(false)
 const labels={CANCELLED:'已取消',QUEUED:'等待打开 ChatGPT',RESEARCHING:'等待网页研究结果',OBSERVE:'结果已保存',DISPATCHED:'已派采集',FAILED:'任务失败'}
 const verdictLabels = { PASS: '通过', REVIEW: '待核查', EXCLUDE: '排除' }
@@ -180,7 +193,7 @@ async function refresh(manual = false) {
   refreshing = true
   if (manual) feedback.value = '正在刷新任务…'
   try {
-    const data = await http.get('/market-research', { silent: true })
+    const data = await http.get('/market-research', { params:{include}, silent: true })
     if (closed || version !== refreshVersion) return
     runs.value = data.runs
     refreshError.value = ''

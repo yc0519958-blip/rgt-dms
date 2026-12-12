@@ -51,6 +51,7 @@ class PlannerIntegrationTest {
         var now=Instant.now();
         // An in-flight v1.9 job keeps its old target when upgrading.
         var legacy=campaigns.findById(input.requestId().toString()).orElseThrow();
+        legacy.chinaFirst=null;
         legacy.stockSent=null;
         legacy.poolGoal=null;
         var wave=desk.step(IDLE,now);
@@ -133,7 +134,8 @@ class PlannerIntegrationTest {
         String id=(String)desk.step(IDLE,now).get("id");
         worker.open(id);
         String source="https://fyndiq.se/test", policy="https://support.fyndiq.se/test";
-        var findings=new ResearchPlan.Findings("调查","反对","成本未知","询价","REVIEW","REVIEW",List.of("tvätt"),null);
+        var signals=new ResearchPlan.Signals("REVIEWS",null,null,null,"瑞典有 7 条同款评价",null,null,null,FIT);
+        var findings=new ResearchPlan.Findings("调查","反对","成本未知","询价","REVIEW","REVIEW",List.of("tvätt"),null,signals);
         var direction=new ResearchPlan.Direction("洗衣袋","需求","依据","当地竞品","痛点","理由","运费待核查",
                 source,LocalDate.now(ZoneOffset.UTC).toString(),List.of("wash bags"),false,"","","REVIEW","待询价",policy,findings);
         var run=worker.apply(id,new ResearchPlan(List.of(direction)),Set.of(source,policy));
@@ -159,6 +161,9 @@ class PlannerIntegrationTest {
         desk.start(new PickDesk.Start(UUID.fromString(id),"",2));
         var task=campaigns.findById(id).orElseThrow();
         assertEquals(4,task.poolGoal);
+        // An existing stock-queue task is not silently converted during upgrade.
+        task.chinaFirst=null;
+        task.stockSent=0;
         var wave=desk.step(IDLE,now);
         assertEquals(2,((List<?>)wave.get("reviewIds")).size());
         items.updateGrade(older.getId(),SelectionGrade.QUALIFIED,"初审");
@@ -193,7 +198,8 @@ class PlannerIntegrationTest {
         assertTrue(worker.open(research).get("prompt").contains("demandBasis"));
         String source="https://fyndiq.se/test",policy="https://support.fyndiq.se/test";
         var signals=new ResearchPlan.Signals("REVIEWS","MEDIUM","DISTINCT","STABLE",
-                "瑞典同款 6 条评价","三个同规格竞品","拉链保护","四季常用");
+                "瑞典同款 6 条评价","三个同规格竞品","拉链保护","四季常用",
+                new ResearchPlan.Direct("FIT","同规格普通织物","FIT","柔软可压扁"));
         var findings=new ResearchPlan.Findings("调查","反对","成本未知","询价","REVIEW","REVIEW",List.of("tvätt"),null,signals);
         var d=new ResearchPlan.Direction("洗衣袋","需求","依据","竞争","痛点","理由","直发",
                 source,date.toString(),List.of("delicate wash bags"),false,"","","REVIEW","待询价",policy,findings);
@@ -243,24 +249,98 @@ class PlannerIntegrationTest {
         assertTrue(worker.open((String)request.get("id")).get("prompt").contains("优先避开或复查 自行车座套"));
     }
 
+    private ResearchRun research(String id, String term, ResearchPlan.Direct direct) {
+        var prompt=worker.open(id).get("prompt");
+        assertTrue(prompt.contains("店铺中国直发权限尚未确认"));
+        assertTrue(prompt.contains("productBasis"));
+        String source="https://fyndiq.se/test",policy="https://support.fyndiq.se/test";
+        var signals=new ResearchPlan.Signals("REVIEWS","MEDIUM","USEFUL","STABLE","瑞典同款 8 条评价",
+                "对比三款","耐洗","全年",direct);
+        var findings=new ResearchPlan.Findings("调查","异议","待核价","补证","REVIEW","REVIEW",List.of("tvätt"),null,signals);
+        var d=new ResearchPlan.Direction(term,"需求","依据","竞争","痛点","理由","直发",source,
+                LocalDate.now(ZoneId.of("Europe/Stockholm")).toString(),List.of(term),false,"","","REVIEW","待询价",policy,findings);
+        return worker.apply(id,new ResearchPlan(List.of(d)),Set.of(source,policy));
+    }
+    private static final ResearchPlan.Direct FIT=new ResearchPlan.Direct("FIT","无品牌普通网袋","FIT","可平铺，无液体");
+    private void complete(ResearchRun run) {
+        candidates.flush();
+        jobs.complete(run.getJobId(),new com.rgt.dms.dto.AmazonKeywordBatchCompleteRequest());
+    }
     @Test void dailyReplenishesAndDoesNotReofferAlreadyReviewedProducts() {
-        var first=seed(33);
+        var old=seed(30);
         var zone=ZoneId.of("Asia/Shanghai");
         var day=LocalDate.now(zone).plusDays(1);
         var start=day.atTime(8,0).atZone(zone).toInstant();
         desk.setPlan(new PickDesk.Plan("DAILY","06:00",day,"",1));
         var run=desk.step(IDLE,start);
-        assertEquals(List.of(first.getId()),run.get("reviewIds"));
+        assertNotNull(run.get("id"));
+        assertFalse(run.containsKey("reviewIds"));
         assertEquals(run,desk.step(IDLE,start.plusSeconds(240)));
-        items.updateGrade(first.getId(),SelectionGrade.QUALIFIED,"通过");
-        var done=new PickDesk.Pulse((String)run.get("wave"),"completed",1,null,false);
+        var firstRun=research((String)run.get("id"),"wash bags",FIT);
+        var first=seed(33);first.addSearchKeyword("wash bags");
+        complete(firstRun);
+        var wave=desk.step(IDLE,start.plusSeconds(270));
+        assertEquals(List.of(first.getId()),wave.get("reviewIds"));
+        items.updateGrade(first.getId(),SelectionGrade.QUALIFIED,"可压扁");
+        var done=new PickDesk.Pulse((String)wave.get("wave"),"completed",1,null,false);
         assertTrue(desk.step(done,start.plusSeconds(280)).isEmpty());
-        seed(33);
-        var other=seed(40);
         assertTrue(desk.step(done,start.plusSeconds(600)).isEmpty());
-        assertEquals(List.of(other.getId()),desk.step(done,start.plus(Duration.ofDays(1))).get("reviewIds"));
+        var tomorrow=start.plus(Duration.ofDays(1));
+        var next=desk.step(done,tomorrow);
+        var second=research((String)next.get("id"),"sock wash bags",FIT);
+        var duplicate=seed(33);duplicate.addSearchKeyword("sock wash bags");
+        var other=seed(40);other.addSearchKeyword("sock wash bags");
+        complete(second);
+        desk.step(done,tomorrow.plusSeconds(30)); // skip duplicate even with a one-item budget
+        assertEquals(List.of(other.getId()),desk.step(done,tomorrow.plusSeconds(60)).get("reviewIds"));
+        assertNull(old.getCampaignId());
     }
 
+    @Test void noQuoteStillGivesPreliminaryShortlistButNeverClearsApproval() {
+        seed(11);
+        var id=UUID.randomUUID();
+        desk.start(new PickDesk.Start(id,"",5));
+        var now=Instant.now();
+        var launch=desk.step(IDLE,now);
+        assertNotNull(launch.get("id"));
+        assertFalse(launch.containsKey("reviewIds"));
+        var run=research((String)launch.get("id"),"mesh bags",FIT);
+        for(int i=0;i<10;i++) seed(70+i).addSearchKeyword("mesh bags");
+        complete(run);
+        var wave=desk.step(IDLE,now.plusSeconds(60));
+        for(Object key:(List<?>)wave.get("reviewIds")) items.updateGrade((Long)key,SelectionGrade.QUALIFIED,"可折叠");
+        desk.step(new PickDesk.Pulse((String)wave.get("wave"),"completed",10,null,false),now.plusSeconds(90));
+        var result=(Map<?,?>)desk.desk("rank",0,id.toString(),PickRanking.State.SAMPLE).getData();
+        assertEquals(5L,result.get("total"));
+        assertEquals(10,desk.unpriced(id.toString()).getData().size());
+        assertTrue(desk.rankedReady(id.toString()).getData().isEmpty());
+    }
+    @Test void uncertainOrMissingProductAndParcelFactsDoNotLaunchAmazon() {
+        var now=Instant.now();
+        desk.start(new PickDesk.Start(UUID.randomUUID(),"",137));
+        var first=desk.step(IDLE,now);
+        var missing=research((String)first.get("id"),"unknown product",null);
+        assertNull(missing.getJobId());
+        var second=desk.step(IDLE,now.plusSeconds(60));
+        var uncertain=research((String)second.get("id"),"unknown size",new ResearchPlan.Direct("FIT","日用品","CHECK","疑似大件"));
+        assertNull(uncertain.getJobId());
+        var third=desk.step(IDLE,now.plusSeconds(120));
+        var incomplete=research((String)third.get("id"),"missing basis",new ResearchPlan.Direct("FIT","日用品","FIT"," "));
+        assertNull(incomplete.getJobId());
+        assertTrue(desk.step(IDLE,now.plusSeconds(180)).isEmpty());
+        assertNull(schedules.findById(1).orElseThrow().activeCampaign);
+    }
+
+    @Test void platformOrParcelExclusionCannotDispatchEvenAsAnObservation() {
+        var now=Instant.now();
+        desk.start(new PickDesk.Start(UUID.randomUUID(),"",20));
+        var first=desk.step(IDLE,now);
+        var blocked=research((String)first.get("id"),"sample one",new ResearchPlan.Direct("EXCLUDE","品类限制","FIT","轻薄"));
+        assertNull(blocked.getJobId());assertTrue(blocked.getActionsJson().contains("EXCLUDE"));
+        var next=desk.step(IDLE,now.plusSeconds(60));
+        var second=research((String)next.get("id"),"sample two",new ResearchPlan.Direct("FIT","日用品","EXCLUDE","大件"));
+        assertNull(second.getJobId());assertTrue(second.getActionsJson().contains("EXCLUDE"));
+    }
 
     @Test void observationSamplingFeedsOnlyFreshCandidatesToOneReview() throws Exception {
         var now=Instant.now();

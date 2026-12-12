@@ -20,6 +20,7 @@ public class ResearchRun {
     private Integer termBudget;
     private Integer pageBudget;
     private Boolean sampleAllowed;
+    private Boolean chinaFirst;
     private boolean revisit;
     @Column(columnDefinition="text") private String actionsJson;
     @Column(columnDefinition="text") private String planJson;

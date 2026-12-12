@@ -79,7 +79,7 @@ public class PickDesk {
         c.id=id; c.direction=direction.strip(); c.started=now; c.target=target;
         c.scheduled=scheduled;
         c.poolGoal=target==1?1:target*2;
-        c.stockSent=0;
+        c.chinaFirst=true;
         c.deadline=scheduled?now.atZone(zone(s)).toLocalDate().plusDays(1).atStartOfDay(zone(s)).toInstant():now.plus(Duration.ofHours(24));
         c.phase="WAIT"; c.message="等待扩展领取";
         s.activeCampaign=id;
@@ -318,9 +318,9 @@ public class PickDesk {
         }
         int size=(int)Math.min(Math.min(WAVE_SIZE,needed),Math.max(180,c.target*10)-c.sent);
         var remaining=ids(c.remaining);
-        // Reserve a fresh research window for larger jobs, even when an old backlog is large.
+        // Existing jobs may finish their stock queues. New jobs only audit items from their own dispatch.
         int stockBudget=c.stockSent==null?Integer.MAX_VALUE:c.target-c.stockSent;
-        if(remaining.isEmpty() && c.direction.isBlank() && stockBudget>0){
+        if(!Boolean.TRUE.equals(c.chinaFirst) && remaining.isEmpty() && c.direction.isBlank() && stockBudget>0){
             remaining.addAll(candidates.availableForWeb(c.id,PageRequest.of(0,Math.min(stockBudget,size))));
             if(c.stockSent!=null) c.stockSent+=remaining.size();
         }
@@ -335,9 +335,11 @@ public class PickDesk {
                 if(item.getSelectionGrade()!=SelectionGrade.PENDING || item.getReferenceAsin()==null
                         || !distinct.add(item.getReferenceAsin().toUpperCase(Locale.ROOT))
                         || records.existsById(item.getReferenceAsin().toUpperCase(Locale.ROOT)))continue;
+                if(Boolean.TRUE.equals(c.chinaFirst) && localMarket.isEmpty()) continue;
                 if(!localMarket.isEmpty()) {
                     var d=item.getSearchKeywords().stream().map(k->localMarket.get(k.strip().toLowerCase(Locale.ROOT)))
                             .filter(Objects::nonNull).findFirst().orElse(null);
+                    if(d==null && Boolean.TRUE.equals(c.chinaFirst)) continue;
                     if(d!=null) {
                         item.setLocalCompetition(d.competition()==null?null:d.name()+" · "+d.observedOn()+" · "+d.competition());
                         item.setMarketEvidence(encode(PickScoring.Market.from(d)));
@@ -358,12 +360,14 @@ public class PickDesk {
         var r=new ResearchRun();
         r.setId(UUID.randomUUID().toString());
         r.setCreatedAt(now);r.setStatus("QUEUED");r.setSampleAllowed(true);
+        r.setChinaFirst(c.chinaFirst);
         r.setMode(c.direction.isBlank()?ResearchMode.FYNDIQ:ResearchMode.FOCUS_FYNDIQ);
         r.setRevisit(!c.direction.isBlank());
         if(c.direction.isBlank()) r.setFeedback(ranking.feedback(now.atZone(ZoneId.of("Europe/Stockholm")).toLocalDate()));
         r.setTermBudget(needed<=5?1:8); r.setPageBudget(needed<=5?1:3);
         var rules=planner.read(s);
-        r.setDirection(("瑞典铺货第 "+(++c.rounds)+" 轮。运费偏高，优先轻小、扁平、低体积重、可合装。运费占比上限 "+
+        r.setDirection(("Fyndiq 瑞典 · 中国直发选品第 "+(++c.rounds)+" 轮，目标 "+c.target+
+                " 款。优先轻小、扁平、低体积重、可合装。运费占比上限 "+
                 rules.freightPct()+"%，贡献率下限 "+rules.marginPct()+"%。缺证据只作观察，寻找未用英文词。"+
                 (c.direction.isBlank()?"自主发现不同需求。":"只研究以下方向："+c.direction)).strip());
         runs.save(r);
@@ -393,7 +397,7 @@ public class PickDesk {
         return Map.of("reviewIds",ids(c.waveIds),"wave",c.wave,"direction",c.direction);
     }
     private Map<String,Object> launch(PickCampaign c,Instant now) {
-        c.phase="RESEARCH"; c.message="等待打开 ChatGPT 研究页"; c.attempts++; c.retryAt=now.plusSeconds(180);
+        c.phase="RESEARCH"; c.message="等待 ChatGPT 网页选品小组调查瑞典市场"; c.attempts++; c.retryAt=now.plusSeconds(180);
         return Map.of("id",c.researchId);
     }
 }

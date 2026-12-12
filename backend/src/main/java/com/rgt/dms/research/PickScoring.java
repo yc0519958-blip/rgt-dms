@@ -9,9 +9,16 @@ import com.rgt.dms.research.TradeController.Entry;
 final class PickScoring {
     private PickScoring() {}
 
-    record Market(String direction,String source,String day,ResearchPlan.Signals signals) {
+    record Market(String direction,String source,String day,ResearchPlan.Signals signals,String policy) {
+        Market(String direction,String source,String day,ResearchPlan.Signals signals){
+            this(direction,source,day,signals,null);
+        }
         static Market from(ResearchPlan.Direction d) {
-            return new Market(d.name(),d.sourceUrl(),d.observedOn(),d.findings()==null?null:d.findings().signals());
+            return new Market(d.name(),d.sourceUrl(),d.observedOn(),d.findings()==null?null:d.findings().signals(),d.policyUrl());
+        }
+        boolean hasPolicy() {
+            return !Objects.equals(source,policy) && ResearchPlan.officialPolicy(policy,
+                    policy==null?Set.of():Set.of(policy),true).length()>0;
         }
         boolean recent(LocalDate asOf) {
             try {
@@ -51,9 +58,14 @@ final class PickScoring {
             return "";
         }
     }
+    record Fit(String direction,String productBasis,String parcelBasis,String policy) {}
     record Factor(String label,int points,int max,String basis){}
     record Score(int points,List<Factor> factors,List<String> hold,List<String> verify,Cost cost,
-                 String source,String observedOn,String family,String manualSource,String manualDay) {
+                 String source,String observedOn,String family,String manualSource,String manualDay,Fit fit) {
+        boolean awaitingQuoteOnly(){
+            return fit!=null && hold.isEmpty() && verify.size()==1 && (cost==null || cost.freight()<=0)
+                    && Set.of("待核价","更新14天内报价","复核实际运费").contains(verify.getFirst());
+        }
         boolean eligible(){return hold.isEmpty() && verify.isEmpty();}
     }
     private static int basis(String kind,String proof,Map<String,Integer> values) {
@@ -63,15 +75,23 @@ final class PickScoring {
     private static String detail(int points,String text) {return points==0?"缺少可核对依据":text;}
     static Score score(Market market,Entry quote,Sales sales,Sales related,String family,LocalDate today,
                        SelectionPlanner.Settings cfg) {
-        return score(market,null,quote,sales,related,family,today,cfg);
+        return score(market,null,quote,sales,related,family,today,cfg,false);
     }
     static Score score(Market market,Market manual,Entry quote,Sales sales,Sales related,String family,
-                       LocalDate today,SelectionPlanner.Settings cfg) {
+                       LocalDate today,SelectionPlanner.Settings cfg,boolean chinaFirst) {
         var hold=new ArrayList<String>();
         var verify=new ArrayList<String>();
         var parts=new ArrayList<Factor>();
         var recent=market!=null && market.recent(today);
         var s=recent?market.signals():null;
+        Fit fit=null;
+        if(chinaFirst) {
+            var direct=s==null?null:s.direct();
+            if(direct!=null && direct.excluded()) hold.add("平台品类或中国直发条件不符");
+            else if(direct==null || !direct.supported()) verify.add("需核对品类限制及中国直发包裹条件");
+            else if(!market.hasPolicy()) verify.add("缺少适用的 Fyndiq 官方品类依据");
+            else fit=new Fit(market.direction(),direct.productBasis(),direct.parcelBasis(),market.policy());
+        }
         boolean userSource=manual!=null && manual.recent(today);
         var demandEvidence=userSource?manual.signals():s;
         int demand=demandEvidence==null?0:basis(demandEvidence.demand(),demandEvidence.demandBasis(),Map.of("POPULAR",18,"REVIEWS",12));
@@ -128,6 +148,6 @@ final class PickScoring {
         parts.add(new Factor("未来60天",Math.max(0,season),5,detail(season,s==null?null:s.seasonBasis())));
         return new Score(parts.stream().mapToInt(Factor::points).sum(),parts,hold,verify,cost,
                 recent?market.source():null,recent?market.day():null,family,
-                userSource?manual.source():null,userSource?manual.day():null);
+                userSource?manual.source():null,userSource?manual.day():null,fit);
     }
 }

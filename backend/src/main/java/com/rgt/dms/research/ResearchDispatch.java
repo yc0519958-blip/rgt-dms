@@ -35,11 +35,20 @@ public record ResearchDispatch(List<String> terms, List<String> skipped, List<Ou
 
     static ResearchDispatch decide(ResearchPlan plan, boolean revisit, Predicate<String> used,
                                    int budget, boolean allowSample) {
+        return decide(plan,revisit,used,budget,allowSample,false);
+    }
+
+    static ResearchDispatch decide(ResearchPlan plan, boolean revisit, Predicate<String> used,
+                                   int budget, boolean allowSample, boolean chinaFirst) {
         var terms = new LinkedHashSet<String>();
         var skipped = new LinkedHashSet<String>();
         var usedDirections = new HashSet<String>();
         var outcomes = new ArrayList<Outcome>();
         for (var direction : plan.directions()) {
+            if(chinaFirst && (direction.direct()==null || !direction.direct().supported())) {
+                outcomes.add(new Outcome("EXCLUDE".equals(direction.platformStatus()) ? "EXCLUDE" : "OBSERVE", List.of()));
+                continue;
+            }
             boolean sample = allowSample && !direction.trial() && eligibleSample(direction);
             if (!direction.trial() && !sample) {
                 outcomes.add(new Outcome("EXCLUDE".equals(direction.platformStatus()) ? "EXCLUDE" : "OBSERVE", List.of()));

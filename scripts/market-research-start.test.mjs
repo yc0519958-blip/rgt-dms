@@ -7,12 +7,24 @@ import { webcrypto } from 'node:crypto'
 const view = readFileSync(new URL('../frontend/src/views/MarketResearchView.vue', import.meta.url), 'utf8')
 const script = view.split('<script setup>')[1].split('</script>')[0].replace(/^import .*$/gm, '')
 
-function mount(http, crypto = { getRandomValues: bytes => webcrypto.getRandomValues(bytes) }, open = () => null) {
+function mount(http, crypto = { getRandomValues: bytes => webcrypto.getRandomValues(bytes) }, open = () => null, query = {}) {
   return vm.runInNewContext(script + '\n;({ start, refresh, busy, error, current, entry, destination, direction, reviewTrial, feedback, selectedMode })', {
     document: { getElementById: () => null }, window: { open }, http, crypto, ref: value => ({ value }), computed: read => ({ get value() { return read() } }),
-    onMounted() {}, onUnmounted() {}
+    useRoute: () => ({query}), onMounted() {}, onUnmounted() {}
   })
 }
+
+test('opening a candidate’s research requests and selects its original run before newer research', async () => {
+  const run = '11111111-1111-4111-8111-111111111111'
+  let requested
+  const page = mount({ get: async (_, options) => {
+    requested = options.params.include
+    return { runs: [{ id: 'newer' }, { id: run }] }
+  } }, undefined, undefined, { run })
+  await page.refresh()
+  assert.equal(requested, run)
+  assert.equal(page.current.value.id, run)
+})
 
 test('LAN HTTP startup selects the created task even when an older refresh finishes later', async () => {
   let finishRefresh
