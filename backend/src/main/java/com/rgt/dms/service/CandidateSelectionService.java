@@ -216,8 +216,14 @@ public class CandidateSelectionService {
                 && item.getSelectionCheckedAt().isAfter(matrix.getCreatedAt()))) {
             throw new IllegalArgumentException("本组候选已被较新的回写更新，请重新生成当前组");
         }
+        var pictures = new java.util.HashMap<Long,Long>();
+        for(var group:matrix.getGroups()) for(var cell:group.getCells()) {
+            if(cell.getPictureHash()!=null)
+                pictures.put(cell.getId(),Long.parseUnsignedLong(cell.getPictureHash(),16));
+        }
         Instant now = Instant.now();
         for (CandidateItem item : candidates) {
+            item.setPictureHash(pictures.get(item.getId()));
             var row = entries.get(item.getId());
             item.setSelectionGrade(SelectionGrade.fromPayload(row.getGrade()));
             item.setSelectionNote(blankToNull(row.getNote()));

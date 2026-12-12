@@ -37,5 +37,7 @@ public class CandidateSelectionMatrixResponse {
         private int row;
         private int col;
         private boolean missingImage;
+        // Kept as hex so the on-disk matrix can safely round-trip through JSON.
+        private String pictureHash;
     }
 }

@@ -84,6 +84,10 @@ public class CandidateItem {
     private String campaignId;
     @Column(columnDefinition="text")
     private String localCompetition;
+    @com.fasterxml.jackson.annotation.JsonIgnore @Column(columnDefinition="text")
+    private String marketEvidence;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Long pictureHash;
 
     /** Same-looking main-image cluster label e.g. G01; null when not in a multi-item group. */
     @Column(length = 16)

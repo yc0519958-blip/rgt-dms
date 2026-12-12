@@ -26,4 +26,10 @@ public class PickRecord {
     public String reviews;
     public String keyword;
     @Column(columnDefinition="text") public String competition;
+    @com.fasterxml.jackson.annotation.JsonIgnore @Column(columnDefinition="text")
+    public String marketEvidence;
+    @com.fasterxml.jackson.annotation.JsonIgnore @Column(columnDefinition="text")
+    public String manualEvidence;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public Long pictureHash;
 }

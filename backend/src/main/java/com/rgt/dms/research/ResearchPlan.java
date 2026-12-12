@@ -6,8 +6,16 @@ import java.util.*;
 
 /** Evidence is a market signal. A listing's rank alone is not a conversion metric. */
 public record ResearchPlan(List<Direction> directions) {
+    public record Signals(String demand, String rivalry, String utility, String season,
+                          String demandBasis, String rivalryBasis, String utilityBasis, String seasonBasis) {}
+
     public record Findings(String assignment, String objection, String economics, String nextAction,
-                           String economicsVerdict, String shippingVerdict, List<String> localKeywords, String usSourceUrl) {}
+                           String economicsVerdict, String shippingVerdict, List<String> localKeywords, String usSourceUrl, Signals signals) {
+        public Findings(String assignment,String objection,String economics,String nextAction,
+                        String economicsVerdict,String shippingVerdict,List<String> localKeywords,String usSourceUrl) {
+            this(assignment,objection,economics,nextAction,economicsVerdict,shippingVerdict,localKeywords,usSourceUrl,null);
+        }
+    }
 
     public record Direction(String name, String need, String demand, String competition,
                             String painPoint, String differentiation, String shipping,
@@ -23,7 +31,7 @@ public record ResearchPlan(List<Direction> directions) {
                     communityInsight, verdict,
                     check.isEmpty() ? platformReason : check, policy,
                     findings == null ? null : new Findings(findings.assignment, findings.objection, findings.economics,
-                            findings.nextAction, findings.economicsVerdict, findings.shippingVerdict, findings.localKeywords, cited(findings.usSourceUrl, sources)));
+                            findings.nextAction, findings.economicsVerdict, findings.shippingVerdict, findings.localKeywords, cited(findings.usSourceUrl, sources), findings.signals));
         }
     }
 

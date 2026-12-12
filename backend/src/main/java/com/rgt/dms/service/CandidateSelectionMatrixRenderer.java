@@ -99,6 +99,8 @@ public class CandidateSelectionMatrixRenderer {
                     // A broken product image does not prevent the other cells from rendering.
                 }
                 cells.get(i).setMissingImage(image == null);
+                if(image!=null) cells.get(i).setPictureHash(Long.toHexString(
+                        com.rgt.dms.common.ImageAverageHash.compute(image)));
                 images.add(image);
             }
             return images;

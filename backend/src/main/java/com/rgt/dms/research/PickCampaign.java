@@ -13,6 +13,9 @@ public class PickCampaign {
     public Instant finished;
     public String direction;
     public int target;
+    // Null preserves the original goal of tasks already running during upgrade.
+    public Integer poolGoal;
+    public Integer stockSent;
     public boolean scheduled;
     public String phase;
     @Column(length=500) public String message;

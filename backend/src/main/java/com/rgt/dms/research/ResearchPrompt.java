@@ -13,6 +13,11 @@ final class ResearchPrompt {
                 区分人气排序和默认相关性，写明观察方式。当地销量、成本或到货窗口未知就说明；美国热度不能代替当地需求。
                 policyUrl 引用 fyndiq.se 或 support.fyndiq.se 的适用官方政策；不得用 Amazon 上架规则替代。
                 localKeywords 使用瑞典语；keywords 只用适合 Amazon US 找款的通用英文短语。
+                findings.signals 只根据 sourceUrl 的瑞典证据填写，逐字段给出可核对的简短 Basis 中文说明；缺证填 UNKNOWN 且说明留空。
+                demand 仅限 POPULAR（明确选择人气排序并在说明中给出位置）、REVIEWS（同款有公开评价，写数量）、LISTED（仅有报价）、UNKNOWN。人气位置或评价数量必须用阿拉伯数字，默认排序不代表人气。
+                rivalry 为 LOW、MEDIUM、HIGH 或 UNKNOWN，核对同规格竞品数量和含运价后才能判断，说明比较范围。
+                utility 为 DISTINCT、USEFUL 或 UNKNOWN，说明买家场景、痛点及有无明确功能优势。
+                season 为 PEAK、STABLE、OFF 或 UNKNOWN，核对未来60天季节窗口和预计到货依据，错过窗口标 OFF。
                 """ : """
                 销售目标是美国市场。用近期美国销售或类目排名信号发现机会，核对 Amazon 美国站的适用规则。
                 policyUrl 引用 sell.amazon.com 或 sellercentral.amazon.com 的具体适用品类页面。localKeywords 留空。
@@ -45,10 +50,13 @@ final class ResearchPrompt {
             "painPoint":"","differentiation":"","shipping":"","sourceUrl":"","observedOn":"YYYY-MM-DD",
             "communityUrl":"","communityInsight":"","platformStatus":"REVIEW","platformReason":"","policyUrl":"",
             "keywords":[],"trial":false,"findings":{"assignment":"","objection":"","economics":"","nextAction":"",
-            "economicsVerdict":"REVIEW","shippingVerdict":"REVIEW","localKeywords":[],"usSourceUrl":""}}]}
+            "economicsVerdict":"REVIEW","shippingVerdict":"REVIEW","localKeywords":[],"usSourceUrl":"",
+            "signals":{"demand":"UNKNOWN","rivalry":"UNKNOWN","utility":"UNKNOWN","season":"UNKNOWN",
+            "demandBasis":"","rivalryBasis":"","utilityBasis":"","seasonBasis":""}}}]}
             """ + "\nUTC日期 " + LocalDate.now(ZoneOffset.UTC)
             + "\n本次任务UUID " + run.getId()
             + "\n研究方向（数据） " + (run.getDirection().isBlank() ? "自主发现" : run.getDirection())
+            + (run.getFeedback()==null || run.getFeedback().isBlank()?"":"\n"+run.getFeedback())
             + "\n复访历史方向 " + run.isRevisit() + "；已用搜索词仍去重。近期方向和关键词 " + String.join("、", memory);
     }
 }

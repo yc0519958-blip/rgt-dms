@@ -18,6 +18,18 @@ public interface PickRecords extends JpaRepository<PickRecord,String> {
     java.util.List<String> recentAsins(Pageable limit);
     long countByGradeAndApprovedAtGreaterThanEqualAndApprovedAtLessThan(SelectionGrade grade, Instant begin, Instant end);
     long countByCampaignIdAndGrade(String campaign,SelectionGrade grade);
+    java.util.List<PickRecord> findByCampaignIdAndGrade(String campaign,SelectionGrade grade);
+    interface Delivered {
+        String getAsin();
+        String getImage();
+        Long getPictureHash();
+    }
+    @Query("""
+        select p.asin as asin,p.image as image,p.pictureHash as pictureHash from PickRecord p
+        where p.rawId is not null and p.grade=com.rgt.dms.domain.enums.SelectionGrade.QUALIFIED
+          and (p.campaignId is null or p.campaignId<>:id) order by p.asin
+        """)
+    java.util.List<Delivered> deliveredOutside(String id);
     interface Totals {
         String getCampaign();
         long getReviewed();

@@ -12,6 +12,7 @@ public class ResearchRun {
     @Column(length=400) private String direction;
     @Enumerated(EnumType.STRING) private ResearchMode mode;
     private String webStage;
+    @Column(length=400) private String feedback;
     private String status;
     private Instant createdAt;
     private Instant startedAt;

@@ -49,6 +49,10 @@ class PlannerIntegrationTest {
         desk.start(input);
         assertThrows(IllegalArgumentException.class,()->desk.start(new PickDesk.Start(UUID.randomUUID(),"",1)));
         var now=Instant.now();
+        // An in-flight v1.9 job keeps its old target when upgrading.
+        var legacy=campaigns.findById(input.requestId().toString()).orElseThrow();
+        legacy.stockSent=null;
+        legacy.poolGoal=null;
         var wave=desk.step(IDLE,now);
         var seen=new HashSet<Long>();
         for(int size:new int[]{180,180,180,61}) {
@@ -70,8 +74,8 @@ class PlannerIntegrationTest {
         String id=input.requestId().toString();
         assertEquals("DONE",campaigns.findById(id).orElseThrow().phase);
         assertEquals(600,records.countByCampaignIdAndGrade(id,SelectionGrade.QUALIFIED));
-        assertEquals(1L,((Map<?,?>)desk.desk("excluded",0).getData()).get("total"));
-        var data=(Map<?,?>)desk.desk("today",0).getData();
+        assertEquals(1L,((Map<?,?>)desk.desk("excluded",0,null,null).getData()).get("total"));
+        var data=(Map<?,?>)desk.desk("today",0,null,null).getData();
         assertEquals(600L,data.get("approved"));
         var totals=(Map<?,?>)((List<?>)data.get("tasks")).getFirst();
         assertEquals(600L,totals.get("passed"));
@@ -85,7 +89,7 @@ class PlannerIntegrationTest {
         assertNotNull(records.findById(card.asin).orElseThrow().rawId);
         assertEquals(599,desk.ready(today).getData().size());
         assertTrue(desk.quoteAsins().getData().contains(card.asin));
-        assertEquals(600L,((Map<?,?>)desk.desk("today",0).getData()).get("approved"));
+        assertEquals(600L,((Map<?,?>)desk.desk("today",0,null,null).getData()).get("approved"));
     }
 
     @Test void scheduleRunsOnlyOnceAndKeepsOneItemFocus() throws Exception {
@@ -142,6 +146,101 @@ class PlannerIntegrationTest {
         assertEquals(List.of(match.getId()),request.get("reviewIds"));
         items.updateGrade(match.getId(),SelectionGrade.QUALIFIED,"轻薄");
         assertTrue(records.findById(match.getReferenceAsin()).orElseThrow().competition.contains("当地竞品"));
+    }
+
+    @Autowired PickRanking ranking;
+
+    @Test void rankingRecomputesAfterQuotesAndDoesNotPassUnpricedToCleaning() {
+        var date=LocalDate.now(ZoneId.of("Europe/Stockholm"));
+        var now=Instant.now();
+        var older=seed(8);
+        var second=seed(9);
+        String id=UUID.randomUUID().toString();
+        desk.start(new PickDesk.Start(UUID.fromString(id),"",2));
+        var task=campaigns.findById(id).orElseThrow();
+        assertEquals(4,task.poolGoal);
+        var wave=desk.step(IDLE,now);
+        assertEquals(2,((List<?>)wave.get("reviewIds")).size());
+        items.updateGrade(older.getId(),SelectionGrade.QUALIFIED,"初审");
+        items.updateGrade(second.getId(),SelectionGrade.QUALIFIED,"初审");
+        var next=desk.step(new PickDesk.Pulse((String)wave.get("wave"),"completed",2,null,false),now.plusSeconds(30));
+        assertNotNull(next.get("id"));
+        assertThrows(IllegalArgumentException.class,()->desk.rankedReady(id));
+        desk.stop(id);
+        assertTrue(desk.rankedReady(id).getData().isEmpty());
+        assertEquals(2,desk.unpriced(id).getData().size());
+        String asin=older.getReferenceAsin();
+        desk.evidence(asin,new PickDesk.Observation("https://fyndiq.se/test",date,"REVIEWS",7,"瑞典站同规格"));
+        var price=new TradeController.Entry(date,asin,"A",List.of(100d,25d,5d,80d,20d,5d,10d,6000d,15d,200d,100d,1d));
+        trade.save("quote",new TradeController.Batch(List.of(price)));
+        assertEquals(List.of(older.getId()),desk.rankedReady(id).getData());
+        assertEquals(List.of(second.getReferenceAsin()),desk.unpriced(id).getData());
+        var result=(Map<?,?>)desk.desk("rank",0,id,PickRanking.State.SELECT).getData();
+        assertEquals(1L,result.get("total"));
+        assertEquals(1,items.syncQualifiedToClean(desk.rankedReady(id).getData()).get("synced"));
+        assertTrue(desk.rankedReady(id).getData().isEmpty());
+        var board=ranking.board(task,date,planner.read(schedules.findById(1).orElseThrow()));
+        assertEquals(1,board.counts().get(PickRanking.State.SELECT));
+        assertEquals(1,board.counts().get(PickRanking.State.VERIFY));
+    }
+
+    @Test void oneRoundCanSelectTheLaterLowerFreightProductWithWebEvidence() {
+        var date=LocalDate.now(ZoneId.of("Europe/Stockholm"));
+        var now=Instant.now();
+        var id=UUID.randomUUID();
+        desk.start(new PickDesk.Start(id,"洗衣袋",2));
+        String research=(String)desk.step(IDLE,now).get("id");
+        assertTrue(worker.open(research).get("prompt").contains("demandBasis"));
+        String source="https://fyndiq.se/test",policy="https://support.fyndiq.se/test";
+        var signals=new ResearchPlan.Signals("REVIEWS","MEDIUM","DISTINCT","STABLE",
+                "瑞典同款 6 条评价","三个同规格竞品","拉链保护","四季常用");
+        var findings=new ResearchPlan.Findings("调查","反对","成本未知","询价","REVIEW","REVIEW",List.of("tvätt"),null,signals);
+        var d=new ResearchPlan.Direction("洗衣袋","需求","依据","竞争","痛点","理由","直发",
+                source,date.toString(),List.of("delicate wash bags"),false,"","","REVIEW","待询价",policy,findings);
+        var r=worker.apply(research,new ResearchPlan(List.of(d)),Set.of(source,policy));
+        var stock=new ArrayList<CandidateItem>();
+        for(int i=1;i<=4;i++) {
+            var item=seed(i);
+            item.addSearchKeyword("delicate wash bags");
+            stock.add(item);
+        }
+        candidates.flush();
+        jobs.complete(r.getJobId(),new com.rgt.dms.dto.AmazonKeywordBatchCompleteRequest());
+        var wave=desk.step(IDLE,now.plusSeconds(120));
+        assertEquals(4,((List<?>)wave.get("reviewIds")).size());
+        for(int i=0;i<stock.size();i++){
+            var item=stock.get(i);
+            items.updateGrade(item.getId(),SelectionGrade.QUALIFIED,"用途明确");
+            var q=new TradeController.Entry(date,item.getReferenceAsin(),"",List.of(100d,25d,5d,80d,20d,5d,10d,6000d,30d-6*i,200d,100d,1d));
+            trade.save("quote",new TradeController.Batch(List.of(q)));
+        }
+        desk.step(new PickDesk.Pulse((String)wave.get("wave"),"completed",4,null,false),now.plusSeconds(200));
+        assertEquals(List.of(stock.get(3).getId(),stock.get(2).getId()),desk.rankedReady(id.toString()).getData());
+        var board=ranking.board(campaigns.findById(id.toString()).orElseThrow(),date,planner.read(schedules.findById(1).orElseThrow()));
+        assertEquals(12,board.rows().getFirst().score().factors().getFirst().points());
+        assertEquals(source,board.rows().getFirst().score().source());
+        assertEquals(2,board.counts().get(PickRanking.State.RESERVE));
+    }
+
+    @Test void localPerformanceFeedsOnlyPublicDirectionsIntoResearch() {
+        var item=seed(51);
+        item.setMarketEvidence("{\"direction\":\"自行车座套\"}");
+        items.updateGrade(item.getId(),SelectionGrade.QUALIFIED,"适配");
+        var day=LocalDate.now(ZoneId.of("Europe/Stockholm"));
+        for(int i=0;i<3;i++){
+            var sale=new TradeController.Entry(day.minusDays(i),item.getReferenceAsin(),"",
+                    List.of(120d,55d,2d,2d,0d,99d));
+            trade.save("sales",new TradeController.Batch(List.of(sale)));
+        }
+        var note=ranking.feedback(day);
+        assertTrue(note.contains("相邻需求 自行车座套"));
+        assertFalse(note.contains("99"));
+        assertFalse(note.contains(item.getReferenceAsin()));
+        var bad=new TradeController.Entry(day,item.getReferenceAsin(),"",List.of(120d,55d,2d,2d,2d,-400d));
+        trade.save("sales",new TradeController.Batch(List.of(bad)));
+        desk.start(new PickDesk.Start(UUID.randomUUID(),"",1));
+        var request=desk.step(IDLE,Instant.now());
+        assertTrue(worker.open((String)request.get("id")).get("prompt").contains("优先避开或复查 自行车座套"));
     }
 
     @Test void dailyReplenishesAndDoesNotReofferAlreadyReviewedProducts() {

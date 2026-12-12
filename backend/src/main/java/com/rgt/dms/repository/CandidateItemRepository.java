@@ -18,6 +18,9 @@ import java.util.Optional;
 
 public interface CandidateItemRepository extends JpaRepository<CandidateItem, Long> {
 
+    @Query("select c.id from CandidateItem c where c.id in :ids and c.selectionGrade=com.rgt.dms.domain.enums.SelectionGrade.QUALIFIED")
+    List<Long> liveQualified(Collection<Long> ids);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<CandidateItem> findFirstByPlatformAndSiteAndReferenceAsinOrderByIdDesc(Platform platform, String site, String referenceAsin);
 

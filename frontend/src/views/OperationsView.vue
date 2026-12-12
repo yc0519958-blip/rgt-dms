@@ -43,9 +43,12 @@
     <div class="tools">
       <select v-model="kind"><option value="quote">瑞典直发报价</option><option value="sales">店铺每日表现</option></select>
       <button @click="template(false)">下载空表</button>
-      <button v-if="kind==='quote'" @click="template(true)">从最近入选商品生成表</button>
+      <button v-if="kind==='quote' && !campaign" @click="template(true)">从最近初审商品生成表</button>
+      <button v-if="kind==='quote' && campaign" class="primary" @click="template(true)">下载本次待核价表</button>
+      <select v-if="campaign && chunks>1" v-model.number="chunk" aria-label="选择报价批次"><option v-for="n in chunks" :key="n" :value="n">第 {{n}} 批</option></select>
       <input type="file" accept=".csv,.tsv,.txt" @change="upload"/>
     </div>
+    <p v-if="campaign && kind==='quote'">只提取本任务还缺有效运费报价的款式，每批最多 1000 款。保存后返回综合排名查看变化。<router-link :to="{path:'/planner',query:{campaign}}">返回本次排名 ↗</router-link></p>
     <p>每行一个日期和 ASIN。同款填相同组名，无组可留空。日期 YYYY-MM-DD，金额统一用人民币。可直接从 Excel 复制，或用 UTF-8 逗号分隔文件，单元格内不加逗号。每批最多 1000 行。</p>
     <template v-if="kind==='quote'">
       <p>净收入填预计每单结算额，已扣税费及平台费。其他成本含包装、广告和售后预留，不含采购及瑞典直发。按最终包裹填写厘米与克。报价保留 14 天入选资格。</p>
@@ -84,6 +87,8 @@ import {review,parseRows,columns} from './trade.mjs'
 const tabs=['优先清单','转化复盘','报价与数据','核价条件','扩展连接']
 import {useRoute} from 'vue-router'
 const route=useRoute()
+const campaign=typeof route.query.campaign==='string' && /^[a-f0-9-]{36}$/.test(route.query.campaign)?route.query.campaign:null
+const chunk=ref(1), chunks=ref(0), pendingQuotes=ref(null)
 const tab=ref(tabs[({devices:4,quote:2,review:1})[route.query.tab] || 0]), state=ref({}), cfg=ref({}), devices=ref([])
 const message=ref(''), saving=ref(false), days=ref(7), all=ref(false), page=ref(1)
 const kind=ref('quote'),drafts=ref({quote:'',sales:''}), data=ref(null)
@@ -178,12 +183,16 @@ async function template(fill){
  const type=kind.value
  const list=[columns[type]]
  if(fill){
-   const asins=await http.get('/planner/quote-asins')
+   if(campaign && pendingQuotes.value===null){
+     pendingQuotes.value=await http.get('/planner/ranking/'+campaign+'/quotes')
+     chunks.value=Math.ceil(pendingQuotes.value.length/1000)
+   }
+   const asins=campaign?pendingQuotes.value.slice((chunk.value-1)*1000,chunk.value*1000):await http.get('/planner/quote-asins')
    for(const asin of asins) list.push([today(),asin,'',...Array(12).fill('')])
-   if(!asins.length)return ElMessage.warning('暂无已通过的美国站商品')
+   if(!asins.length)return ElMessage.warning(campaign?'本次暂无需要补报价的商品':'暂无已通过的美国站商品')
    ElMessage.success('已提取 '+asins.length+' 款，请填写包装与成本数据')
  }
- download(type,list)
+ download(campaign && fill?'瑞典报价-'+campaign.slice(0,8)+'-'+chunk.value:type,list)
 }
 async function upload(event){
  const input=event.target,file=input.files[0]
@@ -201,6 +210,13 @@ async function submit(){
  try{
   await http.post('/trade/'+type,{items})
   drafts.value[type]=''
+  if(type==='quote' && campaign){
+    if(chunk.value<chunks.value) chunk.value++
+    else {pendingQuotes.value=null;chunks.value=0;chunk.value=1}
+    ElMessage.success('报价已保存，返回选品中心可查看新排名')
+    await getReport()
+    return
+  }
   tab.value=type==='sales'?tabs[1]:tabs[0]
   all.value=true
   end.value=items.map(x=>x.day).sort().at(-1)

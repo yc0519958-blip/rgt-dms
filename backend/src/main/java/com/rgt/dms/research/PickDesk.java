@@ -25,6 +25,7 @@ public class PickDesk {
     private final ResearchRuns runs;
     private final AmazonKeywordBatchJobRepository jobs;
     private final TradeRows trades;
+    private final PickRanking ranking;
     private final ObjectMapper json;
     private static final int MAX_ROUNDS=12;
     private static final int WAVE_SIZE=180;
@@ -77,6 +78,8 @@ public class PickDesk {
         var c=new PickCampaign();
         c.id=id; c.direction=direction.strip(); c.started=now; c.target=target;
         c.scheduled=scheduled;
+        c.poolGoal=target==1?1:target*2;
+        c.stockSent=0;
         c.deadline=scheduled?now.atZone(zone(s)).toLocalDate().plusDays(1).atStartOfDay(zone(s)).toInstant():now.plus(Duration.ofHours(24));
         c.phase="WAIT"; c.message="等待扩展领取";
         s.activeCampaign=id;
@@ -123,9 +126,42 @@ public class PickDesk {
     public ApiResponse<List<String>> quoteAsins() {
         return ApiResponse.ok(records.recentAsins(PageRequest.of(0,1000)));
     }
+    private PickCampaign campaign(String id) {
+        return campaigns.findById(id).orElseThrow(()->new IllegalArgumentException("找不到选品任务"));
+    }
+    private static LocalDate businessDay() {
+        return LocalDate.now(ZoneId.of("Europe/Stockholm"));
+    }
+    public record Observation(@NotBlank @Size(max=900) String source, @NotNull LocalDate day,
+                              @NotNull @Pattern(regexp="POPULAR|REVIEWS") String kind,
+                              @Min(1) @Max(10000000) int value, @NotBlank @Size(max=160) String description) {}
+    @PostMapping("/evidence/{asin}") @Transactional
+    public ApiResponse<?> evidence(@PathVariable String asin,@Valid @RequestBody Observation data) {
+        var p=records.findById(asin).orElseThrow(()->new IllegalArgumentException("商品不存在"));
+        if(p.grade!=SelectionGrade.QUALIFIED) throw new IllegalArgumentException("请先完成初审");
+        var basis="人工核查 · "+("POPULAR".equals(data.kind)?"人气第"+data.value+"位":data.value+"条评价")+" · "+data.description.strip();
+        var signal=new ResearchPlan.Signals(data.kind,null,null,null,basis,null,null,null);
+        var market=new PickScoring.Market(null,data.source,data.day.toString(),signal);
+        if(!market.recent(businessDay())) throw new IllegalArgumentException("请填近14天的瑞典站商品或类目链接和核查日期");
+        p.manualEvidence=encode(market);
+        return ApiResponse.ok(Map.of());
+    }
+    @GetMapping("/ranking/{id}/ready") @Transactional(readOnly=true)
+    public ApiResponse<List<Long>> rankedReady(@PathVariable String id) {
+        var task=campaign(id);
+        if(task.finished==null) throw new IllegalArgumentException("仍在比较候选，请等任务结束再批量移交");
+        return ApiResponse.ok(ranking.board(task,businessDay(),planner.read(schedules.findById(1).orElseThrow())).ready());
+    }
+    @GetMapping("/ranking/{id}/quotes") @Transactional(readOnly=true)
+    public ApiResponse<List<String>> unpriced(@PathVariable String id) {
+        var board=ranking.board(campaign(id),businessDay(),planner.read(schedules.findById(1).orElseThrow()));
+        return ApiResponse.ok(board.unpriced());
+    }
     @GetMapping("/desk") @Transactional(readOnly=true)
     public ApiResponse<?> desk(@RequestParam(defaultValue="today") String view,
-                               @RequestParam(defaultValue="0") int page) {
+                               @RequestParam(defaultValue="0") int page,
+                               @RequestParam(required=false) String campaignId,
+                               @RequestParam(required=false) PickRanking.State bucket) {
         var s=schedules.findById(1).orElseThrow();
         var zone=zone(s);
         var today=LocalDate.now(zone);
@@ -133,7 +169,23 @@ public class PickDesk {
         var end=today.plusDays(1).atStartOfDay(zone).toInstant();
         var limit=PageRequest.of(Math.max(0,page),24);
         var approved=SelectionGrade.QUALIFIED;
-        var list=switch(view){
+        var result=new LinkedHashMap<String,Object>();
+        Page<PickRecord> list;
+        if(view.equals("rank")){
+            var task=campaignId==null?campaigns.findFirstByOrderByStartedDesc().orElse(null):campaign(campaignId);
+            list=Page.empty(limit);
+            if(task!=null) {
+                var board=ranking.board(task,businessDay(),planner.read(s));
+                var filtered=board.rows().stream().filter(r->bucket==null || r.state()==bucket).toList();
+                var rows=filtered.stream().skip(limit.getOffset()).limit(limit.getPageSize()).toList();
+                list=new PageImpl<>(rows.stream().map(PickRanking.Row::item).toList(),limit,filtered.size());
+                var verdicts=new HashMap<String,Object>();
+                rows.forEach(r->verdicts.put(r.item().asin,Map.of("score",r.score(),"state",r.state(),
+                        "reason",r.reason(),"rank",r.rank()==null?0:r.rank())));
+                result.put("board",Map.of("task",task,"counts",board.counts(),"size",board.rows().size(),
+                        "ready",board.ready().size(),"unpriced",board.unpriced().size(),"verdicts",verdicts,"day",businessDay()));
+            }
+        } else list=switch(view){
             case "history" -> records.findByGradeOrderByReviewedAtDescAsin(approved,limit);
             case "excluded" -> records.findByGradeOrderByReviewedAtDescAsin(SelectionGrade.DISQUALIFIED,limit);
             case "check" -> records.findByGradeOrderByReviewedAtDescAsin(SelectionGrade.CONDITIONAL,limit);
@@ -141,15 +193,15 @@ public class PickDesk {
         };
         var cards=list.getContent();
         var quotes=new HashMap<String,TradeController.Entry>();
+        var quoteDay=businessDay();
         var keys=new ArrayList<String>();
-        for(var p:cards) for(int i=0;i<14;i++) keys.add("quote:"+p.asin+":"+today.minusDays(i));
+        for(var p:cards) for(int i=0;i<14;i++) keys.add("quote:"+p.asin+":"+quoteDay.minusDays(i));
         for(var row:trades.findAllById(keys)) {
             try{
                 var q=json.readValue(row.payload,TradeController.Entry.class);
                 quotes.merge(q.asin(),q,(a,b)->a.day().isAfter(b.day())?a:b);
             }catch(Exception ex){throw new IllegalStateException("无法读取商品报价",ex);}
         }
-        var result=new LinkedHashMap<String,Object>();
         result.put("items",cards);
         result.put("liveIds",candidates.findAllById(cards.stream().map(p->p.candidateId).toList()).stream().map(CandidateItem::getId).toList());
         result.put("quotes",quotes);
@@ -187,7 +239,7 @@ public class PickDesk {
         var c=campaigns.findById(s.activeCampaign).orElseThrow();
         if(!now.isBefore(c.deadline)) {
             cancelUnfinishedResearch(c);
-            if(qualified(c)>=c.target) finish(s,c,"DONE","已达到初审通过目标",now);
+            if(qualified(c)>=c.target) finish(s,c,"DONE","已到截止时间，综合排名按现有资料计算",now);
             else finish(s,c,"SHORT","已到截止时间，未完成数量保留在记录中",now);
             return Map.of();
         }
@@ -215,9 +267,9 @@ public class PickDesk {
                 return sendWave(c,now);
             }
         }
-        long needed=c.target-qualified(c);
+        long needed=(c.poolGoal==null?c.target:c.poolGoal)-qualified(c);
         if(needed<=0){
-            finish(s,c,"DONE","已达到初审通过目标",now);
+            finish(s,c,"DONE","初审完成，补报价或经营数据后排名会更新",now);
             return Map.of();
         }
         if(working || pulse.collecting){
@@ -266,8 +318,11 @@ public class PickDesk {
         }
         int size=(int)Math.min(Math.min(WAVE_SIZE,needed),Math.max(180,c.target*10)-c.sent);
         var remaining=ids(c.remaining);
-        if(remaining.isEmpty() && c.direction.isBlank()){
-            remaining.addAll(candidates.availableForWeb(c.id,PageRequest.of(0,Math.max(180,size))));
+        // Reserve a fresh research window for larger jobs, even when an old backlog is large.
+        int stockBudget=c.stockSent==null?Integer.MAX_VALUE:c.target-c.stockSent;
+        if(remaining.isEmpty() && c.direction.isBlank() && stockBudget>0){
+            remaining.addAll(candidates.availableForWeb(c.id,PageRequest.of(0,Math.min(stockBudget,size))));
+            if(c.stockSent!=null) c.stockSent+=remaining.size();
         }
         if(!remaining.isEmpty()) {
             var slice=new ArrayList<>(remaining.subList(0,Math.min(size,remaining.size())));
@@ -280,9 +335,14 @@ public class PickDesk {
                 if(item.getSelectionGrade()!=SelectionGrade.PENDING || item.getReferenceAsin()==null
                         || !distinct.add(item.getReferenceAsin().toUpperCase(Locale.ROOT))
                         || records.existsById(item.getReferenceAsin().toUpperCase(Locale.ROOT)))continue;
-                if(!localMarket.isEmpty()) item.setLocalCompetition(item.getSearchKeywords().stream()
-                        .map(k->localMarket.get(k.strip().toLowerCase(Locale.ROOT)))
-                        .filter(Objects::nonNull).findFirst().orElse(null));
+                if(!localMarket.isEmpty()) {
+                    var d=item.getSearchKeywords().stream().map(k->localMarket.get(k.strip().toLowerCase(Locale.ROOT)))
+                            .filter(Objects::nonNull).findFirst().orElse(null);
+                    if(d!=null) {
+                        item.setLocalCompetition(d.competition()==null?null:d.name()+" · "+d.observedOn()+" · "+d.competition());
+                        item.setMarketEvidence(encode(PickScoring.Market.from(d)));
+                    }
+                }
                 item.setCampaignId(c.id); review.add(item.getId());
             }
             if(review.isEmpty()) {c.message="跳过已处理的商品，继续检查下一批";return Map.of();}
@@ -300,6 +360,7 @@ public class PickDesk {
         r.setCreatedAt(now);r.setStatus("QUEUED");r.setSampleAllowed(true);
         r.setMode(c.direction.isBlank()?ResearchMode.FYNDIQ:ResearchMode.FOCUS_FYNDIQ);
         r.setRevisit(!c.direction.isBlank());
+        if(c.direction.isBlank()) r.setFeedback(ranking.feedback(now.atZone(ZoneId.of("Europe/Stockholm")).toLocalDate()));
         r.setTermBudget(needed<=5?1:8); r.setPageBudget(needed<=5?1:3);
         var rules=planner.read(s);
         r.setDirection(("瑞典铺货第 "+(++c.rounds)+" 轮。运费偏高，优先轻小、扁平、低体积重、可合装。运费占比上限 "+
@@ -310,19 +371,17 @@ public class PickDesk {
         return launch(c,now);
     }
 
-    private Map<String,String> competition(PickCampaign c) {
+    private Map<String,ResearchPlan.Direction> competition(PickCampaign c) {
         if(c.researchId==null) return Map.of();
         var run=runs.findById(c.researchId).orElseThrow();
         if(run.getPlanJson()==null || run.getActionsJson()==null) return Map.of();
         try {
             var directions=json.readValue(run.getPlanJson(),ResearchPlan.class).directions();
             var actions=json.readValue(run.getActionsJson(),ResearchDispatch.class).outcomes();
-            var byKeyword=new HashMap<String,String>();
+            var byKeyword=new HashMap<String,ResearchPlan.Direction>();
             for(int i=0;i<Math.min(actions.size(),directions.size());i++){
                 var d=directions.get(i);
-                if(d.competition()==null || d.competition().isBlank()) continue;
-                for(String term:actions.get(i).terms())
-                    byKeyword.put(term,d.name()+" · "+d.observedOn()+" · "+d.competition());
+                for(String term:actions.get(i).terms()) byKeyword.put(term,d);
             }
             return byKeyword;
         } catch(com.fasterxml.jackson.core.JsonProcessingException e) {

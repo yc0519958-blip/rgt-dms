@@ -10,7 +10,7 @@
       </div>
       <div class="intro">
         <div><h1>选品中心</h1><p>ChatGPT 网页选品 · 优先轻小件，降低瑞典直发成本</p></div>
-        <button class="score" @click="show('today')">今日入选 <strong>{{desk.approved ?? '—'}}</strong> 款</button>
+        <button class="score" @click="show('today')">今日初审通过 <strong>{{desk.approved ?? '—'}}</strong> 款</button>
       </div>
       <form class="controls" @submit.prevent="start(target)">
         <label>选品方向 <span>选填</span><input v-model.trim="direction" maxlength="180" placeholder="留空自动找款，或填「轻薄洗衣袋」"/></label>
@@ -18,6 +18,7 @@
         <button class="start" :disabled="busy || !!active"><el-icon><MagicStick/></el-icon>{{active?'选品任务进行中':'立即开始智能选品'}}</button>
         <button type="button" class="one" :disabled="busy || !!active" @click="start(1)">先选 1 款</button>
       </form>
+      <div class="hint">目标 {{target || '—'}} 款{{target>1?'，计划比较最多 '+(target*2)+' 款初审通过商品':'，先试选一款'}}。缺运费或瑞典需求依据的款式单列，实际入选可能不足。</div>
       <div class="schedule">
         <div><el-icon><Clock/></el-icon>{{planLabel}}<span v-if="desk.zone"> · {{zone}}</span></div>
         <div class="row">
@@ -36,13 +37,13 @@
         <h2>{{phases[active.task.phase]}} · {{active.task.direction || '智能选品'}}</h2>
         <button class="text" @click="show('running')">查看运行任务 →</button>
       </div>
-      <div class="between"><b>已入选 {{active.passed}} / {{active.task.target}} 款</b><span>还差 {{gap(active)}} 款</span></div>
-      <progress :value="active.passed" :max="active.task.target"></progress>
+      <div class="between"><b>初审通过 {{active.passed}} / {{active.task.poolGoal || active.task.target}} 款</b><span>综合入选目标 {{active.task.target}} 款</span></div>
+      <progress :value="active.passed" :max="active.task.poolGoal || active.task.target"></progress>
       <div class="between"><span>{{active.task.message}}</span><span>已审核 {{active.reviewed}} 款 · 已送审 {{active.task.sent}} 款</span></div>
     </section>
     <div class="notice" v-else-if="desk.tasks?.[0]?.task.phase==='SHORT'">
-      上次任务还差 {{gap(desk.tasks[0])}} 款。{{desk.tasks[0].task.message}}
-      <button @click="fill(desk.tasks[0])">继续补选</button>
+      上次任务提前结束。{{desk.tasks[0].task.message}}
+      <button v-if="gap(desk.tasks[0])" @click="fill(desk.tasks[0])">另开任务补选</button>
     </div>
     <nav>
       <button v-for="(name,key) in views" :key="key" :class="{chosen:view===key}" @click="show(key)">
@@ -63,46 +64,83 @@
             <div class="row"><b>{{entry.task.direction || '自动找款'}} · {{phases[entry.task.phase]}}</b>
               <small>{{entry.task.scheduled?'定时':'手动'}} · {{date(entry.task.started)}} 至 {{date(entry.task.deadline)}}</small>
             </div>
-            <p>入选 {{entry.passed}} / {{entry.task.target}} 款 · 已审核 {{entry.reviewed}} 款 · 研究 {{entry.task.rounds}} 轮 · 新采集 {{entry.task.collected}} 款</p>
+            <p>目标 {{entry.task.target}} 款 · 初审通过 {{entry.passed}} 款 · 已审核 {{entry.reviewed}} 款 · 研究 {{entry.task.rounds}} 轮 · 新采集 {{entry.task.collected}} 款</p>
             <small>{{entry.task.message}}</small>
           </div>
+          <button class="text" @click="ranking(entry.task.id)">查看综合排名 →</button>
           <button v-if="entry.task.id===desk.active" :disabled="busy" @click="stop(entry.task)">停止补选</button>
           <button v-else-if="!active && gap(entry)" :disabled="busy" @click="fill(entry)">补选 {{gap(entry)}} 款</button>
         </article>
       </section>
     </template>
     <template v-else>
-      <div class="between tools">
+      <section v-if="view==='rank' && board" class="board">
+        <div class="between">
+          <div>
+            <small>{{date(board.task.started)}} · {{board.task.direction || '自动找款'}} · {{board.task.finished?'按最新资料计算':'初审进行中，排名会变化'}}</small>
+            <h2>{{board.task.finished?'综合入选':'暂时入选'}} <em>{{board.counts.SELECT || 0}}</em> / {{board.task.target}} 款</h2>
+          </div>
+          <div class="row">
+            <button v-if="focus" class="text" @click="ranking()">最近任务</button>
+            <router-link v-if="board.unpriced" :to="quoteLink">补报价 ↗</router-link>
+            <button v-if="board.task.finished && board.ready" class="primary" :disabled="busy" @click="moveRanked">入选 {{board.ready}} 款送清洗</button>
+          </div>
+        </div>
+        <div class="filters">
+          <button :class="{on:!bucket}" @click="filterRank()">全部 {{board.size}}</button>
+          <button v-for="(name,key) in labels" :key="key" :class="{on:bucket===key}" @click="filterRank(key)">{{name}} {{board.counts[key] || 0}}</button>
+        </div>
+        <p v-if="board.size && !board.counts.SELECT && board.counts.VERIFY">先看「待补证」，补齐瑞典需求或运费报价后自动重排。没有依据的项目不加分。</p>
+        <p v-else>先看满足核价和需求条件的商品，再按总分排序。展开商品分数可核对七项依据。</p>
+      </section>
+      <div v-else-if="view!=='rank'" class="between tools">
         <span>{{desk.total ?? 0}} 款 · {{view==='today'?desk.day+' 首次通过，按 ASIN 去重':views[view]+'，按最近审核排序'}}<template v-if="approved"> · 上架前请核价</template></span>
         <div class="row">
-          <button v-if="view==='today' && desk.total" class="primary" :disabled="busy" @click="moveToday">今日入选批量送清洗</button>
+          <button v-if="view==='today' && desk.total" class="primary" :disabled="busy" @click="moveToday">按初审批量送清洗</button>
           <button v-else-if="canMove.length" class="outlined" :disabled="busy" @click="move(canMove)">本页 {{canMove.length}} 款送清洗</button>
           <router-link to="/clean">标准化清洗 ↗</router-link>
         </div>
       </div>
       <div v-if="!items.length" class="box empty">
         <div class="mark"><el-icon><Box/></el-icon></div>
-        <h2>{{!desk.day?'正在加载选品…':active && view==='today'?'正在选品，通过后会自动出现在这里':empty[view]}}</h2>
-        <template v-if="desk.day && view==='today' && !active">
+        <h2>{{!desk.day?'正在加载选品…':view==='rank' && bucket?'这一栏暂时没有商品':view==='rank' && board?.task.finished?'本次没有初审通过的商品':active && ['today','rank'].includes(view)?'正在选品，初审通过后会自动出现在这里':empty[view]}}</h2>
+        <template v-if="desk.day && ['today','rank'].includes(view) && !active && !bucket">
           <p>在上方点「立即开始智能选品」，或先试选 1 款。无需先填报价。</p>
           <button class="primary" :disabled="busy" @click="start(1)">先试选 1 款</button>
         </template>
-        <p v-else-if="active && view==='today'">请保持本机服务、Chrome 和 ChatGPT 登录可用。</p>
+        <p v-else-if="active && ['today','rank'].includes(view)">请保持本机服务、Chrome 和 ChatGPT 登录可用。</p>
       </div>
       <div v-else class="cards">
         <article v-for="p in items" :key="p.asin" class="card">
           <div class="photo">
             <img v-if="p.image && !broken[p.image]" :src="p.image" loading="lazy" referrerpolicy="no-referrer" :alt="p.title" @error="broken[p.image]=true"/>
             <el-icon v-else><Box/></el-icon>
-            <small>{{p.rawId?'已送清洗':approved?'初审通过':views[view]}}</small>
+            <small :class="p.verdict?.state">{{p.verdict?labels[p.verdict.state]:p.rawId?'已送清洗':approved?'初审通过':views[view]}}</small>
+            <b v-if="p.verdict?.rank" class="place">第 {{p.verdict.rank}} 名</b>
           </div>
           <div class="body">
             <small>{{p.asin}} · {{date(p.reviewedAt)}}</small>
             <h3 :title="p.title">{{p.title}}</h3>
-            <p class="reason"><b>{{approved?'推荐理由':view==='excluded'?'排除原因':'复核原因'}}</b> {{p.reason || '原记录未附说明'}}</p>
+            <template v-if="p.verdict">
+              <details class="breakdown">
+                <summary><strong>{{p.verdict.score.points}}<small> / 100</small></strong> 查看评分依据</summary>
+                <div v-for="factor in p.verdict.score.factors" :key="factor.label">
+                  <div class="between"><b>{{factor.label}}</b><b>{{factor.points}} / {{factor.max}}</b></div>
+                  <meter :max="factor.max" :value="factor.points"></meter>
+                  <span>{{factor.basis}}</span>
+                </div>
+                <a v-if="p.verdict.score.manualSource" :href="p.verdict.score.manualSource" target="_blank" rel="noopener noreferrer">查人工核对来源 · {{p.verdict.score.manualDay}} ↗</a>
+                <a v-if="p.verdict.score.source" :href="p.verdict.score.source" target="_blank" rel="noopener noreferrer">查瑞典来源 · {{p.verdict.score.observedOn}} ↗</a>
+              </details>
+              <p class="why" :class="p.verdict.state">{{p.verdict.reason}}</p>
+            </template>
+            <p class="reason"><b>{{approved?'初审意见':view==='excluded'?'排除原因':'复核原因'}}</b> {{p.reason || '原记录未附说明'}}</p>
             <dl>
               <dt>{{p.quote?'包裹重量':'商品重量'}}</dt><dd>{{p.quote?p.quote.numbers[3]+' g':p.weight || '待称重'}}</dd>
-              <dt>瑞典预计运费</dt><dd><router-link to="/operations?tab=quote">{{p.quote?'¥'+estimate(p.quote.numbers).freight.toFixed(2):'待报价 ↗'}}</router-link></dd>
+              <dt>瑞典预计运费</dt><dd><router-link :to="quoteLink">{{p.quote && estimate(p.quote.numbers).freight>0?'¥'+estimate(p.quote.numbers).freight.toFixed(2):'待报价 ↗'}}</router-link></dd>
+              <template v-if="p.verdict?.score.cost && p.verdict.score.cost.freight>0">
+                <dt>预计每单贡献</dt><dd>¥{{p.verdict.score.cost.profit.toFixed(2)}}</dd>
+              </template>
               <dt>美站同款卖家</dt><dd>{{p.sellerCount==null?'暂无数据':p.sellerCount+' 家'}}</dd>
               <template v-if="p.reviews!=null"><dt>美站评价</dt><dd>{{p.reviews}} 条</dd></template>
             </dl>
@@ -111,6 +149,11 @@
             <div class="between actions">
               <a :href="'https://www.amazon.com/dp/'+encodeURIComponent(p.asin)" target="_blank" rel="noopener noreferrer">看原品 ↗</a>
               <router-link v-if="p.rawId" to="/clean">去清洗 ↗</router-link>
+              <template v-else-if="p.verdict && (p.verdict.state!=='SELECT' || !board?.task.finished)">
+                <button v-if="p.verdict.state==='VERIFY' && p.verdict.score.verify.includes('补瑞典需求依据')" @click="observe(p)">补瑞典依据</button>
+                <router-link v-else-if="p.verdict.state==='VERIFY' && !p.verdict.score.cost" :to="quoteLink">补报价 ↗</router-link>
+                <small v-else>{{board?.task.finished?'未移交':'等待排名完成'}}</small>
+              </template>
               <button v-else-if="p.live && approved" class="primary" :disabled="busy" @click="move([p])">送清洗</button>
               <button v-else-if="p.live" :disabled="busy" @click="pass(p)">人工通过</button>
               <small v-else>候选已移除</small>
@@ -120,6 +163,17 @@
       </div>
       <el-pagination v-if="desk.total>24" background :total="desk.total" :page-size="24" :current-page="page+1" layout="prev, pager, next" @current-change="n=>show(view,n-1)"/>
     </template>
+    <el-dialog v-model="adding" title="记录人工核查的瑞典需求" width="min(450px,94vw)" append-to-body>
+      <form class="plan" @submit.prevent="saveEvidence">
+        <b>{{observation.asin}} · 只填写亲自核对的同规格商品信息</b>
+        <label>瑞典商品或类目链接<input type="url" required maxlength="900" v-model.trim="observation.source" placeholder="https://fyndiq.se/…"/></label>
+        <label>核查日期（瑞典）<input type="date" required v-model="observation.day" :max="board?.day"/></label>
+        <label>证据<select v-model="observation.kind"><option value="REVIEWS">当地同款公开评价条数</option><option value="POPULAR">人气排序名次（非默认排序）</option></select></label>
+        <label>{{observation.kind==='REVIEWS'?'评价条数':'排名'}}<input type="number" min="1" max="10000000" required v-model.number="observation.value"/></label>
+        <label>同款规格和核查方式<input required maxlength="160" v-model.trim="observation.description"/></label>
+        <button class="primary" :disabled="busy">保存并重新排名</button>
+      </form>
+    </el-dialog>
     <el-dialog v-model="editing" title="自动选品" width="min(440px, 94vw)" append-to-body>
       <form class="plan" @submit.prevent="savePlan(plan)">
         <label>执行方式<select v-model="plan.mode"><option value="DAILY">每日自动选品</option><option value="ONCE">仅执行一次</option><option value="OFF">关闭自动选品</option></select></label>
@@ -139,22 +193,28 @@
 
 <script setup>
 import {computed,onMounted,onUnmounted,ref} from 'vue'
+import {useRoute} from 'vue-router'
 import {Box,Clock,MagicStick,Refresh} from '@element-plus/icons-vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import http from '../api/http'
 import {linkState,messages,wakeDesk} from '../extensionLink'
 import {estimate} from './trade.mjs'
 
-const views={today:'今日入选',running:'运行任务',history:'历史入选',excluded:'已排除',check:'待复核'}
-const empty={today:'今天还没有入选商品',history:'暂时没有历史入选商品',excluded:'暂无排除记录',check:'暂无待复核商品'}
-const phases={WAIT:'等待启动',RESEARCH:'市场研究',COLLECT:'美站找款',REVIEW:'网页审核',DONE:'已达标',STOPPED:'已停止',SHORT:'未达标'}
+const views={rank:'综合排名',today:'今日初审',running:'运行任务',history:'历史初审',excluded:'已排除',check:'待复核'}
+const empty={rank:'开始第一次选品，看看哪些商品值得跟进',today:'今天还没有初审通过的商品',history:'暂时没有历史入选商品',excluded:'暂无排除记录',check:'暂无待复核商品'}
+const phases={WAIT:'等待启动',RESEARCH:'市场研究',COLLECT:'美站找款',REVIEW:'网页审核',DONE:'初审结束',STOPPED:'已停止',SHORT:'提前结束'}
 const target=ref(600),direction=ref(''),plan=ref({}),editing=ref(false)
-const desk=ref({}),view=ref('today'),page=ref(0),busy=ref(false),broken=ref({}),error=ref(false)
+const desk=ref({}),view=ref('rank'),page=ref(0),busy=ref(false),broken=ref({}),error=ref(false)
 const zone=computed(()=>desk.value.zone==='Asia/Shanghai'?'北京时间':desk.value.zone)
-const approved=computed(()=>['today','history'].includes(view.value))
+const labels={SELECT:'综合入选',VERIFY:'待补证',RESERVE:'备选',HOLD:'暂缓'}
+const initial=useRoute().query.campaign
+const focus=ref(typeof initial==='string' && /^[a-f0-9-]{36}$/.test(initial)?initial:undefined),bucket=ref(),adding=ref(false),observation=ref({})
+const board=computed(()=>desk.value.board)
+const quoteLink=computed(()=>({path:'/operations',query:{tab:'quote',campaign:view.value==='rank'?board.value?.task.id:undefined}}))
+const approved=computed(()=>['rank','today','history'].includes(view.value))
 const active=computed(()=>desk.value.tasks?.find(e=>e.task.id===desk.value.active))
 const online=computed(()=>linkState.value==='connected' && Date.now()-Date.parse(desk.value.heartbeat)<180000)
-const items=computed(()=>(desk.value.items || []).map(p=>({...p,quote:desk.value.quotes?.[p.asin],live:desk.value.liveIds?.includes(p.candidateId)})))
+const items=computed(()=>(desk.value.items || []).map(p=>({...p,verdict:board.value?.verdicts?.[p.asin],quote:desk.value.quotes?.[p.asin],live:desk.value.liveIds?.includes(p.candidateId)})))
 const canMove=computed(()=>approved.value?items.value.filter(p=>p.live && !p.rawId):[])
 const hasPlan=computed(()=>{
   const {plan:p,day,lastDay,legacy}=desk.value
@@ -175,7 +235,7 @@ async function load(){
   clearTimeout(timer)
   if(closed) return
   try {
-    const result=await http.get('/planner/desk',{params:{view:view.value,page:page.value},silent:true})
+    const result=await http.get('/planner/desk',{params:{view:view.value,page:page.value,campaignId:focus.value,bucket:bucket.value},silent:true})
     if(closed || seq!==revision) return
     if(!result.items.length && page.value>0) return show(view.value,0)
     desk.value=result
@@ -183,10 +243,20 @@ async function load(){
   } catch { if(seq===revision) error.value=true }
   finally { if(!closed && seq===revision) timer=setTimeout(load,active.value || !online.value?8000:25000) }
 }
+function ranking(id) {
+  focus.value=id
+  bucket.value=undefined
+  return show('rank')
+}
+function filterRank(key) {
+  bucket.value=key
+  return show('rank')
+}
 function show(next,n=0) {
+  if(next!=='rank'){ focus.value=undefined;bucket.value=undefined }
   view.value=next
   page.value=n
-  desk.value={...desk.value,items:[],total:0}
+  desk.value={...desk.value,board:next==='rank'?desk.value.board:null,items:[],total:0}
   return load()
 }
 async function action(fn,wake=false) {
@@ -209,7 +279,7 @@ function start(n,focus=direction.value) {
   return action(async()=>{
     await http.post('/planner/start',{requestId:crypto.randomUUID(),direction:focus,target:n})
     ElMessage.success('任务已保存，目标 '+n+' 款')
-    await show('today')
+    await ranking()
   },true)
 }
 function fill(entry){ return start(gap(entry),entry.task.direction) }
@@ -239,11 +309,31 @@ async function move(rows) {
   const ids=rows.filter(p=>p.live && p.grade==='QUALIFIED' && !p.rawId).map(p=>p.candidateId).filter(Number.isSafeInteger)
   return action(()=>sendToClean(ids))
 }
+function observe(p){
+  observation.value={asin:p.asin,source:p.verdict.score.source || '',day:board.value.day,kind:'REVIEWS',description:''}
+  adding.value=true
+}
+function saveEvidence(){
+  return action(async()=>{
+    const {asin,...data}=observation.value
+    await http.post('/planner/evidence/'+asin,data)
+    adding.value=false
+    await filterRank()
+    ElMessage.success('已保存核查记录')
+  })
+}
+function moveRanked(){
+  const id=board.value.task.id
+  return action(async()=>{
+    const ids=await http.get('/planner/ranking/'+id+'/ready')
+    await sendToClean(ids,'本任务综合入选的 ')
+  })
+}
 async function moveToday(){
   const day=desk.value.day
   return action(async()=>{
     const ids=await http.get('/planner/ready',{params:{day}})
-    await sendToClean(ids,day+' 全部未移交的入选商品，共 ')
+    await sendToClean(ids,day+' 所有初审通过商品（包括未核价、暂缓及未进入综合排名的商品），共 ')
   })
 }
 async function sendToClean(ids,label='这 ') {
@@ -325,6 +415,23 @@ dd{text-align:right;font-weight:600}
 details,.body small{font-size:13px;margin-bottom:6px}summary{cursor:pointer}
 .actions{margin-top:auto;padding-top:12px}
 .plan{display:grid;gap:13px;color:#173637}
+.hint{font-size:13px;color:#c5e6dc;margin-top:12px}
+.board{background:white;border:1px solid var(--line);border-radius:14px;padding:18px 22px;margin-bottom:16px}
+.board em,.breakdown strong{color:var(--green);font-size:24px;font-style:normal}
+.board p,.breakdown span{font-size:13px;color:#617575}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.filters button{padding:6px 13px;font-weight:500}
+.filters button.on{background:#113f40;color:white;border-color:#113f40}
+.place{position:absolute;right:10px;top:10px;padding:5px 10px;border-radius:7px;font-size:13px;background:#123e3e;color:white}
+.breakdown{margin-top:12px}
+.breakdown summary{color:var(--green);font-weight:600}
+.breakdown div>div{margin-top:10px}
+.breakdown a{display:block;margin-top:6px}
+.breakdown meter{display:block;width:100%;height:9px;margin:3px 0}
+.why{padding:8px 10px;border-radius:8px;margin:6px 0 10px;font-size:13px;font-weight:600;background:#e3f5ec;color:#106451}
+.photo .VERIFY,.why.VERIFY{color:#865514;background:#fff1d7}
+.photo .HOLD,.why.HOLD{color:#994239;background:#fff0ee}
+.photo .RESERVE,.why.RESERVE{color:#43576d;background:#eaf1f9}
 .el-pagination{margin-top:24px;justify-content:center;overflow:auto}
 @media(max-width:990px){
   .controls{grid-template-columns:minmax(0,1fr) 130px}.hero{padding:18px}
