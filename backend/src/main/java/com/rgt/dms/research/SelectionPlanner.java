@@ -66,11 +66,12 @@ public class SelectionPlanner implements ApplicationRunner {
         schedules.locked().settings=json.writeValueAsString(cfg);
         return ApiResponse.ok(cfg);
     }
+    static final Set<String> OPEN_RESEARCH = Set.of("QUEUED","RESEARCHING");
+    static final Set<AmazonKeywordBatchJobStatus> OPEN_JOBS = Set.of(AmazonKeywordBatchJobStatus.PENDING,
+            AmazonKeywordBatchJobStatus.CLAIMED,AmazonKeywordBatchJobStatus.RUNNING,AmazonKeywordBatchJobStatus.PAUSED);
+
     boolean busy() {
-        return runs.existsByStatusIn(List.of("QUEUED","RESEARCHING")) ||
-                jobs.countByStatusIn(EnumSet.of(AmazonKeywordBatchJobStatus.PENDING,
-                AmazonKeywordBatchJobStatus.CLAIMED,AmazonKeywordBatchJobStatus.RUNNING,
-                AmazonKeywordBatchJobStatus.PAUSED))>0;
+        return runs.existsByStatusIn(OPEN_RESEARCH) || jobs.countByStatusIn(OPEN_JOBS)>0;
     }
     @PostMapping("/claim") @Transactional
     public ApiResponse<?> claim() throws Exception {

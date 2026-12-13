@@ -2,6 +2,7 @@ package com.rgt.dms.controller;
 
 import com.rgt.dms.common.ApiResponse;
 import com.rgt.dms.dto.AmazonKeywordBatchCompleteRequest;
+import com.rgt.dms.dto.AmazonBatchProgress;
 import com.rgt.dms.dto.AmazonKeywordBatchCreateRequest;
 import com.rgt.dms.dto.AmazonKeywordBatchRunningRequest;
 import com.rgt.dms.service.AmazonKeywordBatchJobService;
@@ -57,9 +58,15 @@ public class AmazonKeywordBatchJobController {
         return ApiResponse.ok(amazonKeywordBatchJobService.markPaused(id));
     }
 
+    @PostMapping("/{id}/progress")
+    public ApiResponse<?> progress(@PathVariable Long id,@Valid @RequestBody AmazonBatchProgress report) {
+        amazonKeywordBatchJobService.progress(id,report);
+        return ApiResponse.ok(Map.of());
+    }
+
     @PostMapping("/{id}/complete")
     public ApiResponse<Map<String, Object>> complete(@PathVariable Long id,
-                                                     @RequestBody(required = false) AmazonKeywordBatchCompleteRequest request) {
+                                                     @Valid @RequestBody(required = false) AmazonKeywordBatchCompleteRequest request) {
         return ApiResponse.ok(amazonKeywordBatchJobService.complete(id, request));
     }
 }

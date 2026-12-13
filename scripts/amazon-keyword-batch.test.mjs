@@ -235,3 +235,71 @@ test('attaches pending groups from the previously saved ten-keyword UI queue', a
   assert.equal(blocked.ok, false)
   assert.match(blocked.error, /已有关键词批量任务正在运行/)
 })
+
+function jobPolling(initial, post) {
+  const poll = source.slice(source.indexOf('async function pollAmazonKeywordBatchJobs()'),
+    source.indexOf('async function launchAmazonBatchTask('))
+  const state = { batch: initial, wakes: 0, post }
+  vm.runInNewContext(`
+    let amazonKeywordJobBusy = false
+    const apiPost = state.post
+    const queueAmazonBatchOperation = action => action()
+    const getAmazonKeywordBatch = async () => structuredClone(state.batch)
+    const saveAmazonKeywordBatch = async batch => { state.batch = structuredClone(batch) }
+    const startAmazonKeywordBatch = async data => {
+      const batch = { status:'RUNNING', serverJobId:data.serverJobId, batchId:'new', tasks:data.keywords.map(keyword=>({ keyword,status:'QUEUED' })) }
+      await saveAmazonKeywordBatch(batch)
+      return batch
+    }
+    const checkSchedule = async () => { state.wakes++ }
+    ${poll}
+    state.poll = pollAmazonKeywordBatchJobs
+  `, { state, structuredClone, console:{ warn(){} } })
+  return state
+}
+
+test('reports live keyword counts without tab details and retries an unacknowledged completion before claiming again', async () => {
+  const posts = []
+  let rejectOnce = true
+  const state = jobPolling({
+    serverJobId: 44, batchId: 'demo', status: 'RUNNING',
+    tasks: [{ keyword:'travel bag', status:'RUNNING', tabId:99, pagesDone:1, ingestedCount:4, skippedCount:3, itemCount:7 },
+      { keyword:'sock bag', status:'FAILED', error:'page failed' }]
+  }, async (url,body)=>{
+    posts.push([url, structuredClone(body)])
+    if (url.endsWith('/complete') && rejectOnce) {
+      rejectOnce = false
+      throw Error('temporary outage')
+    }
+  })
+  await state.poll()
+  await state.poll()
+  assert.equal(posts.length,1)
+  assert.match(posts[0][0],/44\/progress$/)
+  assert.equal(posts[0][1].tasks[0].ingestedCount,4)
+  assert.equal(posts[0][1].tasks[0].tabId,undefined)
+  state.batch.status = 'COMPLETED'
+  state.batch.tasks[0].status = 'COMPLETED'
+  await assert.rejects(state.poll(),/temporary outage/)
+  assert.equal(state.wakes,0)
+  await state.poll()
+  assert.equal(state.batch.serverCompleted,true)
+  assert.deepEqual(posts[1],posts[2])
+  assert.equal(posts[2][1].progress.tasks[1].error,'page failed')
+  assert.equal(state.wakes,1)
+  await state.poll()
+  assert.match(posts[3][0],/claim$/)
+})
+
+test('missing start acknowledgement is recovered by progress instead of falsely failing a running job', async () => {
+  const paths = []
+  const state = jobPolling(null, async path => {
+    paths.push(path.split('/').pop())
+    if(path.endsWith('/claim')) return {id:83,keywords:['mesh bags']}
+    if(path.endsWith('/running')) throw Error('lost reply')
+  })
+  await state.poll()
+  await state.poll()
+  assert.deepEqual(paths,['claim','running','progress'])
+  assert.equal(state.batch.status,'RUNNING')
+})

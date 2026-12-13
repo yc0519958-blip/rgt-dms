@@ -17,6 +17,10 @@ public class ResearchRun {
     private Instant createdAt;
     private Instant startedAt;
     private Long jobId;
+    private String campaignId;
+    private Integer campaignRound;
+    private String requestedGroup;
+    private Integer candidateCount;
     private Integer termBudget;
     private Integer pageBudget;
     private Boolean sampleAllowed;

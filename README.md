@@ -2,7 +2,7 @@
 
 多平台商品数据采集 → 清洗归类标记 → 检索管理。
 
-打开 [选品中心](http://localhost:5173/planner)，填数量和可选方向即可启动。网页小组先调查 Fyndiq 瑞典市场，再从 Amazon US 找款，筛选适合中国直发的商品并综合排名。店铺直发权限待核实。详见 [中国直发候选版更新与操作](docs/sweden-operations.md)。
+打开 [选品中心](http://localhost:5173/planner)，默认选 30 款，数量和方向可改。首页可逐轮核对研究、派词、采集和初审进度。更新后请在 Chrome 重新加载 RGT 1.9.1 扩展。网页小组先调查 Fyndiq 瑞典市场，再从 Amazon US 找款，筛选适合中国直发的商品并综合排名。店铺直发权限待核实。详见 [中国直发候选版更新与操作](docs/sweden-operations.md)。
 
 ## 技术栈
 - 后端：Java 21 / Spring Boot 3 / JPA / JWT / H2（本地）或 PostgreSQL
@@ -31,4 +31,4 @@
 
 详细步骤见 [docs/DEPLOY.md](docs/DEPLOY.md)。
 
-默认登录：`admin` / `admin123`
+请使用本机 RGT 账号登录，首次使用后及时修改初始密码。请勿在仓库或文档中填写密码、令牌或私钥。

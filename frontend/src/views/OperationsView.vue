@@ -70,7 +70,7 @@
   <section v-if="tab===tabs[4]">
    <h2>扩展设备</h2>
    <p role="status">{{ messages[linkState] }}</p>
-   <p>在本机 Chrome 加载 RGT 1.9.0 后，登录本控制台即可自动连接。无需填写后端地址或配对码。连续 90 天未使用或撤销后，可在此重新授权。</p>
+   <p>在本机 Chrome 加载 RGT 1.9.1 后，登录本控制台即可自动连接。无需填写后端地址或配对码。连续 90 天未使用或撤销后，可在此重新授权。</p>
    <button v-if="linkState==='blocked'" class="primary" @click="restore">重新授权本机扩展</button>
    <div class="device" v-for="d in devices" :key="d.id">{{d.id.slice(0,8)}} · {{d.paired?'已配对':'等待配对'}} · 到期 {{stamp(d.expires)}} <button @click="revoke(d.id)">撤销</button></div>
   </section>

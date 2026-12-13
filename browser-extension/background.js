@@ -94,6 +94,7 @@ initializeAutorun()
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm?.name === 'rgt-planner') {
+    runAmazonKeywordJobPollCycle()
     checkSchedule().catch(error => console.warn('调度连接暂不可用',error.message))
     return
   }
@@ -399,6 +400,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
   }
   if (message.type === 'RGT_DESK_WAKE') {
     if (sender.id || sender.frameId!==0 || !sender.tab || !url.startsWith('http://')) return false
+    runAmazonKeywordJobPollCycle()
     checkSchedule().then(()=>sendResponse({state:'ok'})).catch(()=>sendResponse({state:'offline'}))
     return true
   }
@@ -1017,7 +1019,9 @@ async function startAmazonKeywordBatch(payload = {}, sender, requestId) {
     scheduleAmazonBatchUpdate()
     return previous
   }
-  if (previous?.status === 'RUNNING') throw new Error('已有关键词批量任务正在运行，请查看当前进度')
+  if (previous?.status === 'RUNNING' || previous?.status === 'PAUSED') throw new Error('已有关键词批量任务正在运行或暂停，请查看当前进度')
+  // Do not replace an unacknowledged final report with a new batch.
+  if (previous?.serverJobId && !previous.serverCompleted) await completeServerAmazonKeywordJob(previous)
 
   const site = String(payload.site || 'US').trim().toUpperCase()
   amazonSiteHost(site)
@@ -1405,7 +1409,17 @@ async function pollAmazonKeywordBatchJobs() {
   amazonKeywordJobBusy = true
   try {
     const local = await getAmazonKeywordBatch()
-    if (local?.status === 'RUNNING' || local?.status === 'PAUSED') return
+    if (local?.status === 'RUNNING' || local?.status === 'PAUSED') {
+      if (local.serverJobId) await reportAmazonProgress(local)
+      return
+    }
+    if (local?.serverJobId && !local.serverCompleted) {
+      await queueAmazonBatchOperation(async () => {
+        const current = await getAmazonKeywordBatch(local.batchId)
+        if (current && ['COMPLETED','FAILED'].includes(current.status)) await completeServerAmazonKeywordJob(current)
+      })
+      return
+    }
 
     const job = await apiPost('/api/extension/amazon-keyword-batches/claim', {})
     if (!job || !job.id) return
@@ -1420,13 +1434,11 @@ async function pollAmazonKeywordBatchJobs() {
         waitSellerSprite: job.waitSellerSprite !== false,
         serverJobId: job.id
       }, null, `server-job-${job.id}`))
-      if (batch) {
-        batch.serverJobId = job.id
-        await saveAmazonKeywordBatch(batch)
-      }
+      // startAmazonKeywordBatch already persisted the id. Never overwrite newer tab progress.
+      // If this acknowledgement is lost, the next heartbeat will confirm the claimed job.
       await apiPost(`/api/extension/amazon-keyword-batches/${job.id}/running`, {
-        batchId: batch?.batchId || null
-      })
+        batchId: batch.batchId
+      }).catch(error => console.warn('[RGT] 等待下次采集进度确认', error.message))
     } catch (err) {
       const msg = err && err.message ? err.message : String(err)
       await apiPost(`/api/extension/amazon-keyword-batches/${job.id}/complete`, {
@@ -1440,6 +1452,26 @@ async function pollAmazonKeywordBatchJobs() {
   }
 }
 
+function amazonProgress(batch) {
+  return {
+    batchId: batch.batchId,
+    tasks: batch.tasks.map(t => ({
+      keyword: t.keyword, status: t.status, pagesDone: t.pagesDone || 0,
+      itemCount: t.itemCount || 0, ingestedCount: t.ingestedCount || 0,
+      skippedCount: t.skippedCount || 0, error: String(t.error || '').slice(0, 240)
+    }))
+  }
+}
+
+let lastAmazonReport
+async function reportAmazonProgress(batch) {
+  const report = amazonProgress(batch)
+  const snapshot = JSON.stringify(report)
+  if (lastAmazonReport?.snapshot === snapshot && Date.now() - lastAmazonReport.at < 45000) return
+  await apiPost(`/api/extension/amazon-keyword-batches/${batch.serverJobId}/progress`, report)
+  lastAmazonReport = { snapshot, at: Date.now() }
+}
+
 async function completeServerAmazonKeywordJob(batch) {
   const jobId = batch?.serverJobId
   if (!jobId || batch.serverCompleted) return
@@ -1450,10 +1482,12 @@ async function completeServerAmazonKeywordJob(batch) {
     : (failedTasks[0]?.error || '关键词批量采集失败')
   await apiPost(`/api/extension/amazon-keyword-batches/${jobId}/complete`, {
     ok,
-    error: ok ? undefined : error
+    error: ok ? undefined : error,
+    progress: amazonProgress(batch)
   })
   batch.serverCompleted = true
   await saveAmazonKeywordBatch(batch)
+  checkSchedule().catch(() => {})
 }
 
 async function launchAmazonBatchTask(batch, task) {
@@ -1909,6 +1943,8 @@ function handleResearchMessage(message, sender, respond) {
     if (message.reply?.runId !== stored.id) throw new Error('研究回复的编号不匹配')
     const result = await apiPost('/api/market-research/' + stored.id + '/reply', message.reply)
     await chrome.storage.session.remove(slot)
+    if (result.jobId) runAmazonKeywordJobPollCycle()
+    checkSchedule().catch(() => {})
     return { status: result.status }
   }
   handle().then(data => respond({ ok: true, ...data }), err => respond({ ok: false, error: err.message }))

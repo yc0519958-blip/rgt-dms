@@ -6,6 +6,7 @@ import com.rgt.dms.crawl.AmazonMarketplaces;
 import com.rgt.dms.domain.entity.AmazonKeywordBatchJob;
 import com.rgt.dms.domain.enums.AmazonKeywordBatchJobStatus;
 import com.rgt.dms.dto.AmazonKeywordBatchCompleteRequest;
+import com.rgt.dms.dto.AmazonBatchProgress;
 import com.rgt.dms.dto.AmazonKeywordBatchCreateRequest;
 import com.rgt.dms.dto.AmazonKeywordBatchRunningRequest;
 import com.rgt.dms.repository.AmazonKeywordBatchJobRepository;
@@ -100,7 +101,7 @@ public class AmazonKeywordBatchJobService {
 
     @Transactional
     public Map<String, Object> markRunning(Long id, AmazonKeywordBatchRunningRequest request) {
-        AmazonKeywordBatchJob job = getEntity(id);
+        AmazonKeywordBatchJob job = locked(id);
         if (job.getStatus() != AmazonKeywordBatchJobStatus.CLAIMED
                 && job.getStatus() != AmazonKeywordBatchJobStatus.RUNNING
                 && job.getStatus() != AmazonKeywordBatchJobStatus.PAUSED) {
@@ -108,8 +109,11 @@ public class AmazonKeywordBatchJobService {
         }
         String batchId = request == null ? null : blankToNull(request.getBatchId());
         if (batchId != null) {
+            if(job.getBatchId()!=null && !batchId.equals(job.getBatchId()))
+                throw new IllegalArgumentException("采集批次不匹配，请检查原扩展");
             job.setBatchId(batchId);
         }
+        job.setReportedAt(Instant.now());
         job.setStatus(AmazonKeywordBatchJobStatus.RUNNING);
         if (job.getStartedAt() == null) {
             job.setStartedAt(Instant.now());
@@ -120,26 +124,59 @@ public class AmazonKeywordBatchJobService {
 
     @Transactional
     public Map<String, Object> markPaused(Long id) {
-        AmazonKeywordBatchJob job = getEntity(id);
+        AmazonKeywordBatchJob job = locked(id);
         if (job.getStatus() != AmazonKeywordBatchJobStatus.RUNNING
                 && job.getStatus() != AmazonKeywordBatchJobStatus.CLAIMED
                 && job.getStatus() != AmazonKeywordBatchJobStatus.PAUSED) {
             throw new IllegalArgumentException("任务状态不允许暂停: " + job.getStatus());
         }
+        job.setReportedAt(Instant.now());
         job.setStatus(AmazonKeywordBatchJobStatus.PAUSED);
         return toMap(repository.save(job));
     }
 
+    private AmazonKeywordBatchJob locked(Long id) {
+        return repository.lockJob(id).orElseThrow(() -> new IllegalArgumentException("采集任务不存在"));
+    }
+
+    private void recordProgress(AmazonKeywordBatchJob job, AmazonBatchProgress report) {
+        if (job.getBatchId()!=null && !job.getBatchId().equals(report.batchId()))
+            throw new IllegalArgumentException("采集批次不匹配");
+        if (!parseKeywords(job.getKeywordsJson()).equals(report.tasks().stream().map(AmazonBatchProgress.Term::keyword).toList()))
+            throw new IllegalArgumentException("回报与派单关键词不匹配");
+        try {
+            job.setProgressJson(objectMapper.writeValueAsString(report));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("无法保存采集进度",e);
+        }
+        job.setBatchId(report.batchId());
+        job.setReportedAt(Instant.now());
+    }
+
+    @Transactional
+    public void progress(Long id,AmazonBatchProgress report) {
+        var job=locked(id);
+        // A delayed heartbeat must not overwrite the final counts.
+        if (!ACTIVE.contains(job.getStatus())) return;
+        recordProgress(job,report);
+        if(job.getStatus()==AmazonKeywordBatchJobStatus.CLAIMED) {
+            job.setStatus(AmazonKeywordBatchJobStatus.RUNNING);
+            job.setStartedAt(Instant.now());
+        }
+    }
+
     @Transactional
     public Map<String, Object> complete(Long id, AmazonKeywordBatchCompleteRequest request) {
-        AmazonKeywordBatchJob job = getEntity(id);
+        AmazonKeywordBatchJob job = locked(id);
+        if (!QUEUE_VISIBLE.contains(job.getStatus())) return toMap(job);
+        if (request!=null && request.getProgress()!=null) recordProgress(job,request.getProgress());
         if (request != null && request.isOk()) {
             job.setStatus(AmazonKeywordBatchJobStatus.COMPLETED);
             job.setErrorMessage(null);
         } else {
             job.setStatus(AmazonKeywordBatchJobStatus.FAILED);
             String err = request == null ? null : request.getError();
-            job.setErrorMessage(err == null || err.isBlank() ? "关键词批量采集失败" : err.trim());
+            job.setErrorMessage(err == null || err.isBlank() ? "关键词批量采集失败" : err.substring(0,Math.min(err.length(),1000)).trim());
         }
         job.setCompletedAt(Instant.now());
         return toMap(repository.save(job));

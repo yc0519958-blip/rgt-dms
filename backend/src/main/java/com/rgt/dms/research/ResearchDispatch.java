@@ -44,6 +44,7 @@ public record ResearchDispatch(List<String> terms, List<String> skipped, List<Ou
         var skipped = new LinkedHashSet<String>();
         var usedDirections = new HashSet<String>();
         var outcomes = new ArrayList<Outcome>();
+        var remaining = new LinkedHashMap<Integer,Iterator<String>>();
         for (var direction : plan.directions()) {
             if(chinaFirst && (direction.direct()==null || !direction.direct().supported())) {
                 outcomes.add(new Outcome("EXCLUDE".equals(direction.platformStatus()) ? "EXCLUDE" : "OBSERVE", List.of()));
@@ -65,17 +66,42 @@ public record ResearchDispatch(List<String> terms, List<String> skipped, List<Ou
                 continue;
             }
             var selected = new ArrayList<String>();
-            for (var raw : direction.keywords()) {
-                if (terms.size() >= budget || (sample && !selected.isEmpty())) break;
-                String term = normalize(raw);
+            var words=direction.keywords().iterator();
+            while(words.hasNext() && terms.size()<budget) {
+                if ((sample || chinaFirst) && !selected.isEmpty()) break;
+                String term = normalize(words.next());
                 if (terms.contains(term) || used.test("term:" + term)) skipped.add(term);
                 else {
                     terms.add(term);
                     selected.add(term);
                 }
             }
-            if (!selected.isEmpty()) usedDirections.add(key);
+            if (!selected.isEmpty()) {
+                usedDirections.add(key);
+                if(chinaFirst && !sample && words.hasNext()) remaining.put(outcomes.size(),words);
+            }
             outcomes.add(new Outcome(selected.isEmpty() ? "NO_NEW_TERMS" : sample ? "SAMPLE" : "DISPATCHED", List.copyOf(selected)));
+        }
+        // Give every eligible direction a first search before allocating the remaining budget.
+        while(!remaining.isEmpty() && terms.size()<budget) {
+            var pending=remaining.entrySet().iterator();
+            while(pending.hasNext() && terms.size()<budget) {
+                var entry=pending.next();
+                var words=entry.getValue();
+                while(words.hasNext()) {
+                    String term=normalize(words.next());
+                    if(terms.contains(term) || used.test("term:"+term)) {
+                        skipped.add(term);
+                        continue;
+                    }
+                    var assigned=new ArrayList<>(outcomes.get(entry.getKey()).terms());
+                    assigned.add(term);
+                    outcomes.set(entry.getKey(),new Outcome("DISPATCHED",List.copyOf(assigned)));
+                    terms.add(term);
+                    break;
+                }
+                if(!words.hasNext()) pending.remove();
+            }
         }
         return new ResearchDispatch(List.copyOf(terms), List.copyOf(skipped), List.copyOf(outcomes));
     }

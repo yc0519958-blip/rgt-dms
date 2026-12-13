@@ -26,6 +26,7 @@ public class PickDesk {
     private final AmazonKeywordBatchJobRepository jobs;
     private final TradeRows trades;
     private final PickRanking ranking;
+    private final PickFlow flow;
     private final ObjectMapper json;
     private static final int MAX_ROUNDS=12;
     private static final int WAVE_SIZE=180;
@@ -103,6 +104,17 @@ public class PickDesk {
         finish(s,c,"STOPPED","已停止追加；已派出的采集与审核可在各自页面处理",Instant.now());
         return ApiResponse.ok(c);
     }
+    public record Release(@NotNull Instant updated) {}
+    @PostMapping("/release/{jobId}") @Transactional
+    public ApiResponse<?> release(@PathVariable Long jobId,@Valid @RequestBody Release request) {
+        var job=jobs.lockJob(jobId).orElseThrow(()->new IllegalArgumentException("找不到采集单"));
+        if(!PickFlow.stale(job) || !PickFlow.updated(job).equals(request.updated()))
+            throw new IllegalArgumentException("采集状态已变化，请刷新后核对");
+        job.setStatus(AmazonKeywordBatchJobStatus.FAILED);
+        job.setErrorMessage("用户确认原扩展已停止，结束失联采集单");
+        job.setCompletedAt(Instant.now());
+        return ApiResponse.ok(Map.of());
+    }
     private long qualified(PickCampaign c) {
         return records.countByCampaignIdAndGrade(c.id,SelectionGrade.QUALIFIED);
     }
@@ -171,10 +183,12 @@ public class PickDesk {
         var approved=SelectionGrade.QUALIFIED;
         var result=new LinkedHashMap<String,Object>();
         Page<PickRecord> list;
+        if(s.activeCampaign!=null) result.put("flow",flow.read(campaign(s.activeCampaign)));
         if(view.equals("rank")){
             var task=campaignId==null?campaigns.findFirstByOrderByStartedDesc().orElse(null):campaign(campaignId);
             list=Page.empty(limit);
             if(task!=null) {
+                if(!task.id.equals(s.activeCampaign)) result.put("historyFlow",flow.read(task));
                 var board=ranking.board(task,businessDay(),planner.read(s));
                 var filtered=board.rows().stream().filter(r->bucket==null || r.state()==bucket).toList();
                 var rows=filtered.stream().skip(limit.getOffset()).limit(limit.getPageSize()).toList();
@@ -213,7 +227,8 @@ public class PickDesk {
         result.put("heartbeat",s.deskHeartbeat);
         result.put("active",s.activeCampaign);
         result.put("tasks",summaries());
-        result.put("external",planner.busy());
+        var active=(PickFlow.Flow)result.get("flow");
+        result.put("external",active==null?planner.busy():!active.otherResearch().isEmpty() || !active.otherJobs().isEmpty());
         return ApiResponse.ok(result);
     }
 
@@ -272,13 +287,25 @@ public class PickDesk {
             finish(s,c,"DONE","初审完成，补报价或经营数据后排名会更新",now);
             return Map.of();
         }
-        if(working || pulse.collecting){
-            c.message=pulse.collecting?"等待当前采集结束，若已暂停请到平台采集继续":
+        var current=c.researchId!=null && c.remaining==null ? runs.findById(c.researchId).orElseThrow() : null;
+        if(current!=null && current.getCampaignId()==null) {
+            current.setCampaignId(c.id);
+            current.setCampaignRound(c.rounds);
+        }
+        if(working || pulse.collecting) {
+            if(pulse.collecting && current!=null && current.getJobId()!=null) {
+                var job=jobs.findById(current.getJobId()).orElseThrow();
+                if(SelectionPlanner.OPEN_JOBS.contains(job.getStatus())) {
+                    collecting(c,job); return Map.of();
+                }
+            }
+            c.phase="WAIT";
+            c.message=pulse.collecting?"等待扩展当前采集结束，请到平台采集查看":
                     "paused".equals(pulse.status)?"已有审核暂停，请到候选数据继续":"等待当前审核完成";
             return Map.of();
         }
-        if(c.researchId!=null && c.remaining==null) {
-            var r=runs.findById(c.researchId).orElseThrow();
+        if(current!=null) {
+            var r=current;
             if("QUEUED".equals(r.getStatus())) {
                 if(now.isBefore(c.retryAt)) return Map.of();
                 if(c.attempts>=3){
@@ -301,20 +328,25 @@ public class PickDesk {
                     finish(s,c,"SHORT","关键词采集失败，请到平台采集查看原因",now);return Map.of();
                 }
                 if(job.getStatus()!=AmazonKeywordBatchJobStatus.COMPLETED || job.getCompletedAt()==null) {
-                    c.phase="COLLECT";c.message=job.getStatus()==AmazonKeywordBatchJobStatus.PAUSED?"采集已暂停，请到平台采集继续":"正在采集 Amazon US 商品";return Map.of();
+                    collecting(c,job);return Map.of();
                 }
                 try {
                     var terms=json.readValue(r.getActionsJson(),ResearchDispatch.class).terms();
                     next=candidates.scheduledCandidates(job.getCreatedAt(),job.getCompletedAt(),terms,PageRequest.of(0,5000));
                 }catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException("无法读取派单词",e);}
             }
+            r.setCandidateCount(next.size());
             c.collected+=next.size();
             c.emptyRounds=next.isEmpty()?c.emptyRounds+1:0;
             c.remaining=encode(next);
         }
-        if(planner.busy()) {c.message="等待已有研究或关键词任务结束";return Map.of();}
-        if(c.sent>=Math.max(180,c.target*10) || c.emptyRounds>=3) {
-            finish(s,c,"SHORT","连续三轮没有可审新款或已达送审上限，请调整方向",now);return Map.of();
+        var groups=PickFlow.groups(c.direction);
+        if(c.sent>=Math.max(180,c.target*10) || (c.emptyRounds>=3 && c.rounds>=groups.size())) {
+            finish(s,c,"SHORT",c.emptyRounds>=3?"连续多轮没有可审新款，查看各轮未派词或未入库原因":"已达送审上限，请查看审核结果",now);
+            return Map.of();
+        }
+        if(planner.busy()) {
+            c.phase="WAIT"; c.message="其他任务正在占用队列，处理后自动继续";return Map.of();
         }
         int size=(int)Math.min(Math.min(WAVE_SIZE,needed),Math.max(180,c.target*10)-c.sent);
         var remaining=ids(c.remaining);
@@ -361,15 +393,19 @@ public class PickDesk {
         r.setId(UUID.randomUUID().toString());
         r.setCreatedAt(now);r.setStatus("QUEUED");r.setSampleAllowed(true);
         r.setChinaFirst(c.chinaFirst);
+        r.setCampaignId(c.id);
+        r.setCampaignRound(++c.rounds);
+        var requested=groups.get((c.rounds-1)%groups.size());
+        if(groups.size()>1) r.setRequestedGroup(requested);
         r.setMode(c.direction.isBlank()?ResearchMode.FYNDIQ:ResearchMode.FOCUS_FYNDIQ);
         r.setRevisit(!c.direction.isBlank());
         if(c.direction.isBlank()) r.setFeedback(ranking.feedback(now.atZone(ZoneId.of("Europe/Stockholm")).toLocalDate()));
         r.setTermBudget(needed<=5?1:8); r.setPageBudget(needed<=5?1:3);
         var rules=planner.read(s);
-        r.setDirection(("Fyndiq 瑞典 · 中国直发选品第 "+(++c.rounds)+" 轮，目标 "+c.target+
+        r.setDirection(("Fyndiq 瑞典 · 中国直发选品第 "+c.rounds+" 轮，目标 "+c.target+
                 " 款。优先轻小、扁平、低体积重、可合装。运费占比上限 "+
                 rules.freightPct()+"%，贡献率下限 "+rules.marginPct()+"%。缺证据只作观察，寻找未用英文词。"+
-                (c.direction.isBlank()?"自主发现不同需求。":"只研究以下方向："+c.direction)).strip());
+                (c.direction.isBlank()?"自主发现不同需求。":"只研究以下方向："+requested)).strip());
         runs.save(r);
         c.researchId=r.getId();c.jobId=null;c.remaining=null;c.attempts=0;
         return launch(c,now);
@@ -391,6 +427,16 @@ public class PickDesk {
         } catch(com.fasterxml.jackson.core.JsonProcessingException e) {
             throw new IllegalStateException("无法读取市场研究",e);
         }
+    }
+    private void collecting(PickCampaign c, AmazonKeywordBatchJob job) {
+        c.jobId=job.getId();
+        c.phase="COLLECT";
+        c.message="采集单 #"+c.jobId+" · "+switch(job.getStatus()) {
+            case PENDING -> "等待扩展领取";
+            case CLAIMED -> "扩展已领取，等待启动";
+            case PAUSED -> "已暂停，请到平台采集继续";
+            default -> "正在采集 Amazon US 商品";
+        };
     }
     private Map<String,Object> sendWave(PickCampaign c,Instant now) {
         c.phase="REVIEW"; c.message="等待扩展提交本批商品"; c.attempts++; c.retryAt=now.plusSeconds(180);

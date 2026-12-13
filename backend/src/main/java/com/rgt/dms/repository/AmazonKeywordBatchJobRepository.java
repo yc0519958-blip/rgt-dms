@@ -25,6 +25,12 @@ public interface AmazonKeywordBatchJobRepository extends JpaRepository<AmazonKey
     List<AmazonKeywordBatchJob> findByStatusForUpdate(@Param("status") AmazonKeywordBatchJobStatus status,
                                                       Pageable pageable);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select j from AmazonKeywordBatchJob j where j.id = :id")
+    Optional<AmazonKeywordBatchJob> lockJob(@Param("id") Long id);
+
+    List<AmazonKeywordBatchJob> findByStatusInOrderByCreatedAtAsc(Collection<AmazonKeywordBatchJobStatus> statuses);
+
     long countByStatusIn(Collection<AmazonKeywordBatchJobStatus> statuses);
 
     Optional<AmazonKeywordBatchJob> findFirstByStatusInOrderByCreatedAtDesc(

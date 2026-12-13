@@ -18,7 +18,7 @@
         <button class="start" :disabled="busy || !!active"><el-icon><MagicStick/></el-icon>{{active?'选品任务进行中':'立即开始智能选品'}}</button>
         <button type="button" class="one" :disabled="busy || !!active" @click="start(1)">先选 1 款</button>
       </form>
-      <div class="hint">可填 1–3000 款。手动启动使用上方数量，已保存的定时计划单独设置。</div>
+      <div class="hint">可填 1–3000 款。默认 30 款。多品类可用顿号分隔，超过 5 个分组研究。定时计划单独设置。</div>
       <details class="permission">
         <summary>店铺中国直发权限待核实 · 可先选商品</summary>
         <p>Fyndiq 公开发货说明要求欧洲备货。商户条款另有非欧盟供货附录。当前只评估品类与包裹，实际发货前请按店铺协议核实。</p>
@@ -37,23 +37,25 @@
     </section>
     <div v-if="error" class="notice error">暂时无法更新进度，请检查后端连接。<button @click="load()">重新加载</button></div>
     <div v-else-if="desk.day && !online" class="notice">
-      <span>{{linkState==='connected'?'等待新版扩展响应，请确认已重新加载 RGT 1.9.0':messages[linkState]}}。可先保存任务，执行时需打开 Chrome 并登录 ChatGPT。</span>
+      <span>{{linkState==='connected'?'等待扩展响应，请确认已重新加载 RGT 1.9.1':messages[linkState]}}。可先保存任务，执行时需打开 Chrome 并登录 ChatGPT。</span>
       <router-link to="/operations?tab=devices">查看连接 ↗</router-link>
     </div>
     <section v-if="active" class="progress">
       <div class="between">
-        <h2>{{phases[active.task.phase]}} · {{active.task.direction || '智能选品'}}</h2>
+        <h2>本次目标 {{active.task.target}} 款 · {{active.task.direction ? '指定方向' : '自动找款'}}</h2>
         <div class="row">
-          <router-link v-if="active.task.researchId" :to="researchLink(active.task)">查看选品小组调查 ↗</router-link>
+          <small v-if="desk.heartbeat">扩展上次响应 {{date(desk.heartbeat)}}</small>
+          <button :disabled="busy" @click="checkNow">立即检查进度</button>
           <button class="text" @click="show('running')">查看运行任务 →</button>
         </div>
       </div>
-      <ol v-if="active.task.chinaFirst" class="stages">
-        <li v-for="(name,i) in steps" :key="name" :class="{now:i===stageIndex,done:i<stageIndex}">{{i+1}} · {{name}}</li>
-      </ol>
-      <div class="between"><b>初审通过 {{active.passed}} / {{active.task.poolGoal || active.task.target}} 款</b><span>目标 {{active.task.target}} 款</span></div>
-      <progress :value="active.passed" :max="active.task.poolGoal || active.task.target"></progress>
-      <div class="between"><span>{{active.task.message}}</span><span>已审核 {{active.reviewed}} 款 · 已送审 {{active.task.sent}} 款</span></div>
+      <details v-if="active.task.direction" class="brief">
+        <summary>本次方向 · {{active.task.direction.slice(0,25)}}{{active.task.direction.length>25?'…':''}}</summary>
+        <p>{{active.task.direction}}</p>
+      </details>
+      <PickTimeline v-if="desk.flow" :key="active.task.id" :active="active" :flow="desk.flow" :task="active.task"
+        :busy="busy" :date="date" @cancel-research="cancelResearch" @release="release"/>
+      <p v-else>{{active.task.message}} · 已审核 {{active.reviewed}} 款</p>
     </section>
     <div class="notice" v-else-if="desk.tasks?.[0]?.task.phase==='SHORT'">
       上次任务提前结束。{{desk.tasks[0].task.message}}
@@ -78,7 +80,7 @@
             <div class="row"><b>{{entry.task.direction || '自动找款'}} · {{phases[entry.task.phase]}}</b>
               <small>{{entry.task.scheduled?'定时':'手动'}} · {{date(entry.task.started)}} 至 {{date(entry.task.deadline)}}</small>
             </div>
-            <p>目标 {{entry.task.target}} 款 · 初审通过 {{entry.passed}} 款 · 已审核 {{entry.reviewed}} 款 · 研究 {{entry.task.rounds}} 轮 · 新采集 {{entry.task.collected}} 款</p>
+            <p>目标 {{entry.task.target}} 款 · 初审通过 {{entry.passed}} 款 · 已审核 {{entry.reviewed}} 款 · 研究 {{entry.task.rounds}} 轮 · 可送审 {{entry.task.collected}} 款</p>
             <small>{{entry.task.message}}</small>
           </div>
           <router-link v-if="entry.task.researchId" :to="researchLink(entry.task)">小组调查 ↗</router-link>
@@ -103,6 +105,10 @@
             <button v-if="board.task.finished && board.ready" class="primary" :disabled="busy" @click="moveRanked">入选 {{board.ready}} 款送清洗</button>
           </div>
         </div>
+        <details v-if="desk.historyFlow?.campaignId===board.task.id && desk.historyFlow.rounds.length" :key="board.task.id" class="history" :open="!board.size">
+          <summary>查看各轮搜索词和采集明细 · {{desk.historyFlow.rounds.length}} 轮</summary>
+          <PickTimeline :flow="desk.historyFlow" :task="board.task" :date="date"/>
+        </details>
         <div class="filters">
           <button :class="{on:!bucket}" @click="filterRank()">全部 {{board.size}}</button>
           <button v-for="(name,key) in visibleLabels" :key="key" :class="{on:bucket===key}" @click="filterRank(key)">{{name}} {{board.counts[key] || 0}}</button>
@@ -119,7 +125,8 @@
           <router-link to="/clean">标准化清洗 ↗</router-link>
         </div>
       </div>
-      <div v-if="!items.length" class="box empty">
+      <div v-if="!items.length && active && view==='rank' && board?.task.id===active.task.id && !bucket" class="box empty">初审通过后，商品会自动显示在这里。</div>
+      <div v-else-if="!items.length" class="box empty">
         <div class="mark"><el-icon><Box/></el-icon></div>
         <h2>{{!desk.day?'正在加载选品…':view==='rank' && bucket?'这一栏暂时没有商品':view==='rank' && board?.task.finished?'本次没有初审通过的商品':active && ['today','rank'].includes(view)?(active.task.phase==='RESEARCH'?'选品小组正在调查瑞典市场':'正在选品，初审通过后会自动出现在这里'):empty[view]}}</h2>
         <template v-if="desk.day && ['today','rank'].includes(view) && !active && !bucket">
@@ -223,20 +230,22 @@ import {ElMessage,ElMessageBox} from 'element-plus'
 import http from '../api/http'
 import {linkState,messages,wakeDesk} from '../extensionLink'
 import {estimate} from './trade.mjs'
+import PickTimeline from '../components/PickTimeline.vue'
 
 const views={rank:'选品结果',today:'今日初审',running:'运行任务',history:'历史初审',excluded:'已排除',check:'待复核'}
 const empty={rank:'开始第一次选品，看看哪些商品值得跟进',today:'今天还没有初审通过的商品',history:'暂时没有历史入选商品',excluded:'暂无排除记录',check:'暂无待复核商品'}
 const phases={WAIT:'等待启动',RESEARCH:'市场研究',COLLECT:'美站找款',REVIEW:'网页审核',DONE:'初审结束',STOPPED:'已停止',SHORT:'提前结束'}
-const steps=['研究瑞典市场','Amazon 找款','直发初筛','综合排名']
+const defaultTarget=30
 const researchLink=task=>({path:'/market-research',query:{run:task.researchId}})
-const quantityKey='rgt.planner.quantity'
+const quantityKey='rgt.planner.quantity.v2'
 const validQuantity=n=>Number.isInteger(n) && n>=1 && n<=3000
 function savedTarget(){
   try {
-    const value=Number(localStorage.getItem(quantityKey))
-    if(validQuantity(value)) return value
+    const saved=localStorage.getItem(quantityKey)
+    const value=Number(saved ?? localStorage.getItem('rgt.planner.quantity'))
+    if(validQuantity(value) && (saved!==null || value!==600)) return value
   } catch { /* Storage may be disabled. */ }
-  return 600
+  return defaultTarget
 }
 const target=ref(savedTarget()),direction=ref(''),plan=ref({}),editing=ref(false)
 const desk=ref({}),view=ref('rank'),page=ref(0),busy=ref(false),broken=ref({}),error=ref(false)
@@ -252,7 +261,6 @@ const visibleLabels=computed(()=>board.value?.task.chinaFirst?labels:{SELECT:'�
 const quoteLink=computed(()=>({path:'/operations',query:{tab:'quote',campaign:view.value==='rank'?board.value?.task.id:undefined}}))
 const approved=computed(()=>['rank','today','history'].includes(view.value))
 const active=computed(()=>desk.value.tasks?.find(e=>e.task.id===desk.value.active))
-const stageIndex=computed(()=>({RESEARCH:0,COLLECT:1,REVIEW:2,DONE:3})[active.value?.task.phase] ?? 0)
 const online=computed(()=>linkState.value==='connected' && Date.now()-Date.parse(desk.value.heartbeat)<180000)
 const items=computed(()=>(desk.value.items || []).map(p=>({...p,verdict:board.value?.verdicts?.[p.asin],quote:desk.value.quotes?.[p.asin],live:desk.value.liveIds?.includes(p.candidateId)})))
 const canMove=computed(()=>approved.value?items.value.filter(p=>p.live && !p.rawId):[])
@@ -326,6 +334,21 @@ function fill(entry){ return start(gap(entry),entry.task.direction) }
 async function confirm(message){
   return ElMessageBox.confirm(message,'确认操作',{confirmButtonText:'确认',cancelButtonText:'取消'}).then(()=>true,()=>false)
 }
+function checkNow(){
+  return action(async()=>{
+    const response=await wakeDesk()
+    if(response.state!=='ok') throw Error('没有收到扩展响应，请检查扩展连接')
+    ElMessage.success('已检查当前任务，进度将自动更新')
+  })
+}
+async function cancelResearch(r){
+  if(await confirm('取消旧研究「'+(r.name || '自动找款')+'」？之后不再接收这条研究的结果，当前选品任务会保留。'))
+    await action(()=>http.post('/market-research/'+r.id+'/cancel'),true)
+}
+async function release(j){
+  if(await confirm('采集单 #'+j.id+' 已超过 15 分钟未回报。请先确认原浏览器已停止采集。此操作会把服务器上的采集单标为失败，未送审的商品不会自动进入本次初审。确认结束？'))
+    await action(()=>http.post('/planner/release/'+j.id,{updated:j.updated}),true)
+}
 async function stop(task) {
   if(await confirm('停止后续补选？已派出的采集和网页审核需在对应页面停止。'))
     await action(()=>http.post('/planner/stop/'+task.id))
@@ -340,7 +363,7 @@ function openPlan(){
 function savePlan(value) {
   if(value.mode!=='OFF' && !valid(value.target)) return
   return action(async()=>{
-    await http.put('/planner/plan',value.mode==='OFF'?{...defaults(),target:600,mode:'OFF'}:value)
+    await http.put('/planner/plan',value.mode==='OFF'?{...defaults(),target:defaultTarget,mode:'OFF'}:value)
     editing.value=false
     ElMessage.success(value.mode==='OFF'?'已关闭自动选品':'计划已保存 · '+value.firstDay+' '+value.time+' 起')
   },true)
@@ -431,7 +454,6 @@ input,select{font-size:15px;background:white;padding:0 14px;width:100%;color:#18
 .notice{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center;gap:12px;background:#fff9eb;border-color:#f1e6ce;color:#78531a;padding:12px 18px}
 .error{color:#943123}
 .progress .between:first-child{margin-bottom:15px;overflow-wrap:anywhere}
-progress{accent-color:var(--green);width:100%;height:11px;margin:6px 0}
 small,.progress span,.tools,.empty p,.task p,.box>span,dt{color:#617575}
 nav{display:flex;gap:8px;margin:20px 0 14px;border-bottom:1px solid var(--line);overflow:auto}
 nav button{border-radius:0;background:none;border:0;border-bottom:3px solid transparent;padding:12px 14px;font-size:15px}
@@ -459,10 +481,9 @@ details,.body small{font-size:13px;margin-bottom:6px}summary{cursor:pointer}
 .permission summary{cursor:pointer}
 .permission p{color:#fff;margin:8px 0}
 .permission a{text-decoration:underline}
-.stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;padding:0;margin:14px 0}
-.stages li{list-style:none;padding:8px 12px;border-radius:8px;color:#647572;background:#f2f5f4}
-.stages .now{background:var(--green);color:white;font-weight:600}
-.stages .done{background:#dff1e7;color:#12634e}
+.brief{padding-bottom:12px;overflow-wrap:anywhere;color:#4d6762}
+.brief summary,.history summary{cursor:pointer;font-weight:600;color:var(--green)}
+.history{margin:12px 0;overflow-wrap:anywhere}
 .fit{font-size:13px;line-height:1.6;margin:8px 0;background:#f4f8f6;border-radius:8px;padding:10px}
 .fit p{margin-bottom:4px}
 .why.SAMPLE,.photo .SAMPLE{color:#7f4d14;background:#fff1cf}

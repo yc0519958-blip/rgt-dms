@@ -61,4 +61,8 @@ public class AmazonKeywordBatchJob {
     private Instant startedAt;
 
     private Instant completedAt;
+
+    @Column(columnDefinition = "TEXT")
+    private String progressJson;
+    private Instant reportedAt;
 }

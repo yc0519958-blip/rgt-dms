@@ -407,4 +407,135 @@ class PlannerIntegrationTest {
         assertEquals(List.of(entry),result.get("sales"));
         assertThrows(IllegalArgumentException.class,()->trade.save("sales",new TradeController.Batch(List.of(entry,entry))));
     }
+
+    @Autowired com.rgt.dms.repository.AmazonKeywordBatchJobRepository batchJobs;
+    private PickFlow.Flow flow() {
+        return (PickFlow.Flow)((Map<?,?>)desk.desk("rank",0,null,null).getData()).get("flow");
+    }
+    private com.rgt.dms.dto.AmazonBatchProgress report(String batch,String word,String status,int count) {
+        return new com.rgt.dms.dto.AmazonBatchProgress(batch,List.of(
+                new com.rgt.dms.dto.AmazonBatchProgress.Term(word,status,1,12,count,12-count,"")));
+    }
+
+    @Test void unrelatedResearchAndPausedJobsAreNamedAndClearingBothStartsExactlyOnce() {
+        var old=new ResearchRun();
+        old.setId(UUID.randomUUID().toString());
+        old.setStatus("RESEARCHING");
+        old.setDirection("旧研究");
+        old.setWebStage("RECOVERY");
+        old.setCreatedAt(Instant.now().minusSeconds(3600));
+        runs.save(old);
+        var request=new com.rgt.dms.dto.AmazonKeywordBatchCreateRequest();
+        request.setKeywords(List.of("old bags"));
+        var jobId=(Long)jobs.create(request).get("id");
+        jobs.claim(); jobs.markPaused(jobId);
+        var now=Instant.now();
+        desk.start(new PickDesk.Start(UUID.randomUUID(),"",30));
+        assertTrue(desk.step(IDLE,now).isEmpty());
+        var first=flow();
+        assertEquals(old.getId(),first.otherResearch().getFirst().id());
+        assertEquals("RECOVERY",first.otherResearch().getFirst().stage());
+        assertEquals("PAUSED",first.otherJobs().getFirst().status());
+        assertTrue(first.rounds().isEmpty());
+        worker.cancel(old.getId());
+        assertTrue(desk.step(IDLE,now.plusSeconds(1)).isEmpty());
+        jobs.complete(jobId,new com.rgt.dms.dto.AmazonKeywordBatchCompleteRequest());
+        var started=desk.step(IDLE,now.plusSeconds(2));
+        assertNotNull(started.get("id"));
+        assertTrue(desk.step(IDLE,now.plusSeconds(3)).isEmpty());
+        assertEquals(1,flow().rounds().size());
+        assertTrue(flow().otherResearch().isEmpty());
+        assertTrue(flow().otherJobs().isEmpty());
+    }
+
+    @Test void dispatchIsVisibleBeforeNextDeskPollAndDelayedHeartbeatCannotReplaceFinalReport() {
+        var now=Instant.now();
+        var id=UUID.randomUUID();
+        desk.start(new PickDesk.Start(id,"",30));
+        String runId=(String)desk.step(IDLE,now).get("id");
+        var run=research(runId,"travel bags",FIT);
+        var first=flow().rounds().getFirst();
+        assertEquals(List.of("travel bags"),first.terms());
+        assertEquals("SAMPLE",first.directions().getFirst().status());
+        assertEquals("PENDING",first.job().status());
+        assertTrue(first.job().tasks().isEmpty());
+        assertNull(first.candidates());
+        assertTrue(flow().otherJobs().isEmpty());
+        var jobId=run.getJobId();
+        jobs.claim();
+        var partial=report("batch-1","travel bags","RUNNING",2);
+        jobs.progress(jobId,partial);
+        var pulse=new PickDesk.Pulse(null,null,0,null,true);
+        assertTrue(desk.step(pulse,now.plusSeconds(15)).isEmpty());
+        assertEquals("COLLECT",campaigns.findById(id.toString()).orElseThrow().phase);
+        assertEquals(2,flow().rounds().getFirst().job().tasks().getFirst().ingestedCount());
+        seed(501).addSearchKeyword("travel bags");
+        candidates.flush();
+        var done=new com.rgt.dms.dto.AmazonKeywordBatchCompleteRequest();
+        done.setProgress(report("batch-1","travel bags","COMPLETED",4));
+        jobs.complete(jobId,done);
+        jobs.progress(jobId,partial);
+        done.setOk(false);
+        jobs.complete(jobId,done);
+        assertEquals(4,flow().rounds().getFirst().job().tasks().getFirst().ingestedCount());
+        var wave=desk.step(IDLE,now.plusSeconds(45));
+        assertTrue(wave.containsKey("reviewIds"));
+        assertEquals(1,flow().rounds().getFirst().candidates());
+        assertEquals("COMPLETED",flow().rounds().getFirst().job().status());
+        desk.stop(id.toString());
+        var history=(PickFlow.Flow)((Map<?,?>)desk.desk("rank",0,id.toString(),null).getData()).get("historyFlow");
+        assertEquals(4,history.rounds().getFirst().job().tasks().getFirst().ingestedCount());
+    }
+
+    @Test void distributeTermsBeforeSpendingTheEntireBudgetOnOneDirection() {
+        var signals=new ResearchPlan.Signals(null,null,null,null,null,null,null,null,FIT);
+        var f=new ResearchPlan.Findings("调查","异议","报价","核对","PASS","PASS",List.of("tvätt"),null,signals);
+        var directions=List.of("mesh","sock","shoe").stream().map(name->new ResearchPlan.Direction(name,
+                "需求","依据","竞争","痛点","理由","直发",null,null,
+                List.of(name+" bags",name+" cases",name+" covers"),true,"","","TRIAL_OK","核实",null,f)).toList();
+        var plan=ResearchDispatch.decide(new ResearchPlan(directions),true,k->k.equals("term:sock bags"),5,false,true);
+        assertEquals(List.of("mesh bags","sock cases","shoe bags","mesh cases","sock covers"),plan.terms());
+        assertEquals(List.of("sock cases","sock covers"),plan.outcomes().get(1).terms());
+        assertEquals(List.of("sock bags"),plan.skipped());
+    }
+
+    @Test void explicitListsRotateAndPreserveEachRoundsUnsentTerms() {
+        var now=Instant.now();
+        String list="旅行鞋袋、内衣袋、护照套、行李牌、束口袋、折叠衣架、洗衣网袋、袜子夹、被角绑带、衣架连接钩、裤脚贴、拉链头、理线带、线缆标签、耳机包、鼠标收纳袋";
+        assertEquals(4,PickFlow.groups(list).size());
+        assertEquals(1,PickFlow.groups("洗衣网袋，轻薄，无品牌，无电池，无液体，黑色").size());
+        desk.start(new PickDesk.Start(UUID.randomUUID(),list,30));
+        var start=desk.step(IDLE,now);
+        for(int i=1;i<=3;i++) {
+            var r=research((String)start.get("id"),"unused word "+i,null);
+            assertEquals("OBSERVE",r.getStatus());
+            start=desk.step(IDLE,now.plusSeconds(i*60L));
+        }
+        var result=flow();
+        assertTrue(result.remainingGroups().isEmpty());
+        assertEquals("鼠标收纳袋",result.rounds().getFirst().requested());
+        assertEquals(4,result.rounds().size());
+        assertTrue(result.rounds().getLast().directions().getFirst().reason().contains("待核实"));
+        assertEquals("unused word 1",result.rounds().getLast().directions().getFirst().keywords().getFirst());
+        assertTrue(result.rounds().getLast().terms().isEmpty());
+        assertNull(result.rounds().getLast().job());
+    }
+
+    @Test void onlyConfirmedUnchangedStaleJobCanBeClosed() {
+        var request=new com.rgt.dms.dto.AmazonKeywordBatchCreateRequest();
+        request.setKeywords(List.of("old bags"));
+        var id=(Long)jobs.create(request).get("id");
+        jobs.claim();
+        var job=batchJobs.findById(id).orElseThrow();
+        assertThrows(IllegalArgumentException.class,()->desk.release(id,new PickDesk.Release(PickFlow.updated(job))));
+        job.setClaimedAt(Instant.now().minusSeconds(1100));
+        var stale=new PickDesk.Release(PickFlow.updated(job));
+        assertTrue(PickFlow.stale(job));
+        jobs.progress(id,report("now","old bags","RUNNING",2));
+        assertThrows(IllegalArgumentException.class,()->desk.release(id,stale));
+        job.setReportedAt(Instant.now().minusSeconds(950));
+        desk.release(id,new PickDesk.Release(PickFlow.updated(job)));
+        jobs.complete(id,new com.rgt.dms.dto.AmazonKeywordBatchCompleteRequest());
+        assertEquals("FAILED",jobs.get(id).get("status"));
+    }
 }
