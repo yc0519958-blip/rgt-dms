@@ -44,7 +44,8 @@ public class PickArchive implements ApplicationRunner {
         p.competition=item.getLocalCompetition();
         p.marketEvidence=item.getMarketEvidence();
         p.pictureHash=item.getPictureHash();
-        p.keyword=item.getSearchKeywords().stream().filter(k->k!=null && k.length()<=200).findFirst().orElse(null);
+        p.keyword=item.getCollectionKeyword()!=null && item.getCollectionKeyword().length()<=200
+                ? item.getCollectionKeyword():item.getSearchKeywords().stream().filter(k->k!=null && k.length()<=200).findFirst().orElse(null);
         try {
             var src=mapper.readTree(item.getSourceDataJson());
             var attrs=src.path("attrs");

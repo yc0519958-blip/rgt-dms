@@ -5,11 +5,10 @@
         <div class="eyebrow"><i></i> FYNDIQ · 瑞典站 · 中国直发选品</div>
         <div class="row">
           <router-link to="/operations?tab=devices" :class="{online}"><b class="dot"></b>{{online?'扩展在线':'检查扩展连接'}}</router-link>
-          <router-link to="/operations">经营分析 ↗</router-link>
         </div>
       </div>
       <div class="intro">
-        <div><h1>选品中心</h1><p>ChatGPT 网页小组先调查瑞典需求，再去美国亚马逊找款，优先轻小、易寄的商品。</p></div>
+        <div><h1>选品中心</h1><p>启动一次，自动调查瑞典需求、采集美站商品、交给 ChatGPT 网页逐款审核，最后生成清单。</p></div>
         <button class="score" @click="show('today')">今日初审通过 <strong>{{desk.approved ?? '—'}}</strong> 款</button>
       </div>
       <form class="controls" @submit.prevent="start(target)">
@@ -37,7 +36,7 @@
     </section>
     <div v-if="error" class="notice error">暂时无法更新进度，请检查后端连接。<button @click="load()">重新加载</button></div>
     <div v-else-if="desk.day && !online" class="notice">
-      <span>{{linkState==='connected'?'等待扩展响应，请确认已重新加载 RGT 1.9.1':messages[linkState]}}。可先保存任务，执行时需打开 Chrome 并登录 ChatGPT。</span>
+      <span>{{linkState==='connected'?'等待扩展响应，请确认已重新加载 RGT 1.9.2':messages[linkState]}}。可先保存任务，执行时需打开 Chrome 并登录 ChatGPT。</span>
       <router-link to="/operations?tab=devices">查看连接 ↗</router-link>
     </div>
     <section v-if="active" class="progress">
@@ -72,7 +71,7 @@
         <div class="between"><h2>{{active?'当前任务':'暂无正在运行的选品任务'}}</h2><span>最近 12 次记录 · {{zone}}</span></div>
         <p v-if="desk.external">另有市场研究或采集任务在队列中，可到下方页面查看进度。</p>
         <div class="row shortcuts">
-          <router-link to="/market-research">市场研究 ↗</router-link><router-link to="/crawl">平台采集 ↗</router-link>
+          <router-link to="/market-research">调查记录 ↗</router-link><router-link to="/crawl">平台采集 ↗</router-link>
           <router-link to="/candidate-data">候选数据与审核恢复 ↗</router-link>
         </div>
         <article v-for="entry in desk.tasks" :key="entry.task.id" class="task">
@@ -102,8 +101,15 @@
             <button v-if="focus" class="text" @click="ranking()">最近任务</button>
             <router-link v-if="board.task.researchId && board.task.id!==active?.task.id" :to="researchLink(board.task)">小组调查 ↗</router-link>
             <router-link v-if="board.unpriced" :to="quoteLink">补报价 ↗</router-link>
+            <button v-if="board.task.finished && (board.counts.SELECT || board.counts.SAMPLE)" class="primary" :disabled="busy" @click="downloadDelivery">下载推荐清单</button>
             <button v-if="board.task.finished && board.ready" class="primary" :disabled="busy" @click="moveRanked">入选 {{board.ready}} 款送清洗</button>
           </div>
+        </div>
+        <div class="delivery" v-if="board.task.finished">
+          <b>{{board.task.phase==='DONE'?'初审已完成':board.task.phase==='STOPPED'?'任务已停止':'任务提前结束'}}</b>
+          · 已核价 {{board.counts.SELECT || 0}} 款 · 待核价 {{board.counts.SAMPLE || 0}} 款 · 待补证 {{board.counts.VERIFY || 0}} 款
+          <p>{{board.task.message}}</p>
+          <p v-if="!board.counts.SELECT && !board.counts.SAMPLE">本次没有达到推荐条件的商品。请检查下方各轮采集明细或待补证原因。</p>
         </div>
         <details v-if="desk.historyFlow?.campaignId===board.task.id && desk.historyFlow.rounds.length" :key="board.task.id" class="history" :open="!board.size">
           <summary>查看各轮搜索词和采集明细 · {{desk.historyFlow.rounds.length}} 轮</summary>
@@ -145,6 +151,7 @@
           </div>
           <div class="body">
             <small>{{p.asin}} · {{date(p.reviewedAt)}}</small>
+            <p v-if="p.keyword" class="term">采集词 · {{p.keyword}}</p>
             <h3 :title="p.title">{{p.title}}</h3>
             <template v-if="p.verdict">
               <div v-if="p.verdict.score.fit" class="fit">
@@ -231,6 +238,7 @@ import http from '../api/http'
 import {linkState,messages,wakeDesk} from '../extensionLink'
 import {estimate} from './trade.mjs'
 import PickTimeline from '../components/PickTimeline.vue'
+import {deliveryCSV} from './delivery.mjs'
 
 const views={rank:'选品结果',today:'今日初审',running:'运行任务',history:'历史初审',excluded:'已排除',check:'待复核'}
 const empty={rank:'开始第一次选品，看看哪些商品值得跟进',today:'今天还没有初审通过的商品',history:'暂时没有历史入选商品',excluded:'暂无排除记录',check:'暂无待复核商品'}
@@ -286,8 +294,10 @@ async function load(){
     const result=await http.get('/planner/desk',{params:{view:view.value,page:page.value,campaignId:focus.value,bucket:bucket.value},silent:true})
     if(closed || seq!==revision) return
     if(!result.items.length && page.value>0) return show(view.value,0)
+    const finished=desk.value.active && !result.active && view.value==='running'
     desk.value=result
     error.value=false
+    if(finished) return ranking()
   } catch { if(seq===revision) error.value=true }
   finally { if(!closed && seq===revision) timer=setTimeout(load,active.value || !online.value?8000:25000) }
 }
@@ -371,6 +381,19 @@ function savePlan(value) {
 async function move(rows) {
   const ids=rows.filter(p=>p.live && p.grade==='QUALIFIED' && !p.rawId).map(p=>p.candidateId).filter(Number.isSafeInteger)
   return action(()=>sendToClean(ids))
+}
+function downloadDelivery(){
+  const task=board.value.task
+  return action(async()=>{
+    const rows=await http.get('/planner/ranking/'+task.id+'/delivery')
+    if(!rows.length) return ElMessage.warning('推荐条件已变化，清单已更新')
+    const url=URL.createObjectURL(new Blob([deliveryCSV(rows)],{type:'text/csv;charset=utf-8'}))
+    const a=document.createElement('a')
+    a.href=url
+    a.download='Fyndiq-瑞典选品-'+task.id.slice(0,8)+'.csv'
+    a.click()
+    setTimeout(()=>URL.revokeObjectURL(url),1000)
+  })
 }
 function observe(p){
   observation.value={asin:p.asin,source:p.verdict.score.source || '',day:board.value.day,kind:'REVIEWS',description:''}
@@ -488,6 +511,9 @@ details,.body small{font-size:13px;margin-bottom:6px}summary{cursor:pointer}
 .fit p{margin-bottom:4px}
 .why.SAMPLE,.photo .SAMPLE{color:#7f4d14;background:#fff1cf}
 .hint{font-size:13px;color:#c5e6dc;margin-top:12px}
+.delivery{background:#edf7f2;border-radius:10px;margin:12px 0;padding:12px 15px}
+.delivery p{margin-top:5px}
+.term{font-size:13px;color:#176454;overflow-wrap:anywhere}
 .board{background:white;border:1px solid var(--line);border-radius:14px;padding:18px 22px;margin-bottom:16px}
 .board em,.breakdown strong{color:var(--green);font-size:24px;font-style:normal}
 .board p,.breakdown span{font-size:13px;color:#617575}

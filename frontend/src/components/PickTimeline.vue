@@ -18,7 +18,7 @@
       <div><span>01　瑞典调查</span><b>{{task.rounds?'第 '+task.rounds+' 轮':'尚未开始'}}</b></div>
       <div><span>02　英文搜索词</span><b>生成 {{generated}} · 派出 {{sent}}</b></div>
       <div><span>03　亚马逊采集</span><b>{{collected}}</b></div>
-      <div><span>04　网页初审</span><b>送审 {{task.sent}} · 已审 {{active.reviewed}}</b></div>
+      <div><span>04　ChatGPT 网页初审</span><b>排入 {{task.sent}} · 回写 {{active.reviewed}}</b></div>
       <div><span>05　初审通过</span><b>{{active.passed}} / {{task.poolGoal || task.target}} 款</b></div>
     </div>
     <div v-if="active" class="line now" role="status">
@@ -27,6 +27,9 @@
       <router-link v-if="!current?.job && task.message?.includes('采集')" to="/crawl">查看平台采集 ↗</router-link>
       <span v-if="task.poolGoal>task.target">先多找一些候选，比较后最多推荐 {{task.target}} 款。</span>
     </div>
+    <p class="matrix" v-if="active && task.wave && task.matrixId">
+      {{task.matrixId}} · 本组 {{task.matrixSize}} 款 · {{task.submission==='submitted'?'网页已确认发送，等待评级回写':task.submission==='attempted'?'正在确认是否已发送':'准备商品图和资料'}}
+    </p>
     <details v-if="flow.remainingGroups.length" class="groups">
       <summary>还没轮到的品类 · {{flow.remainingGroups.length}} 组</summary>
       <p v-for="(group,i) in flow.remainingGroups" :key="i">{{i+1}}　{{group}}</p>
@@ -50,10 +53,14 @@
           <span>更新于 {{date(r.job.updated)}}</span>
           <button v-if="active && r.job.stale" :disabled="busy" @click="$emit('release',r.job)">结束失联采集单</button>
         </div>
+        <ReceiptList v-if="r.job.receipts>0" :run-id="r.id" :count="r.job.receipts" :reviewed="active?.reviewed" :queued="task.sent"/>
+        <p v-if="r.job.receipts===0 && r.job.status==='COMPLETED'">本单未新增商品。已有商品不会重复送审。</p>
+        <p v-if="r.job.receipts==null && r.job.status!=='PENDING'">此批没有逐款入库记录。请确认扩展已更新到 1.9.2。</p>
+        <p v-if="r.job.status==='FAILED' && r.job.receipts>0 && !r.job.stopped">本单有页面失败，已成功入库且符合条件的商品仍参与初审。</p>
         <p v-if="r.job.error" class="bad">{{r.job.error}}</p>
         <p v-if="r.job.status==='PAUSED'" class="bad">采集已暂停。若亚马逊要求人工验证，请在原搜索页完成后再继续。</p>
         <template v-if="r.job.tasks.length">
-          <p>完成 {{count(r.job,'COMPLETED')}} / {{r.job.tasks.length}} 词 · 失败 {{count(r.job,'FAILED')}} · 取消 {{count(r.job,'CANCELLED')}} · 新增 {{total(r.job,'ingestedCount')}} 款</p>
+          <p>完成 {{count(r.job,'COMPLETED')}} / {{r.job.tasks.length}} 词 · 失败 {{count(r.job,'FAILED')}} · 取消 {{count(r.job,'CANCELLED')}} · {{r.job.receipts!=null?'确认入库 '+r.job.receipts:'扩展回报新增 '+total(r.job,'ingestedCount')}} 款</p>
           <div class="scroll">
             <table>
               <thead><tr><th>已派搜索词 · 点词查候选</th><th>执行状态</th><th>已采页</th><th>抓取</th><th>新增</th><th>跳过</th></tr></thead>
@@ -66,7 +73,7 @@
               </tbody>
             </table>
           </div>
-          <small>新增按扩展回报汇总。可送审还要求有主图、待评级且命中本轮搜索词。点词查看含历史记录的候选库。</small>
+          <small>逐词新增来自扩展回报，入库数量以后台保存的商品为准。可送审还要求有主图、待评级且命中本轮搜索词。点词查看含历史记录的候选库。</small>
         </template>
         <template v-else>
           <p>派给采集的词 · {{r.job.terms.join('、')}}</p>
@@ -90,6 +97,7 @@
 
 <script setup>
 import {computed} from 'vue'
+import ReceiptList from './ReceiptList.vue'
 const props=defineProps({flow:Object,task:Object,active:Object,date:Function,busy:Boolean})
 defineEmits(['cancelResearch','release'])
 const jobStatus={PENDING:'待领取',CLAIMED:'已领取',QUEUED:'排队中',LOADING:'打开搜索页',READY:'已就绪',RUNNING:'采集中',PAUSED:'已暂停',COMPLETED:'已完成',FAILED:'失败',CANCELLED:'已取消'}
@@ -110,6 +118,7 @@ const blocked=computed(()=>props.task.phase==='WAIT' && (props.flow.otherResearc
 const collected=computed(()=>{
   const batches=props.flow.rounds.map(r=>r.job).filter(Boolean)
   if(!batches.length) return '尚未派单'
+  if(batches.every(j=>j.receipts!=null)) return '已入库 '+batches.reduce((sum,j)=>sum+j.receipts,0)+' 款'
   const checked=props.flow.rounds.some(r=>r.job && r.candidates!=null)
   const tally=checked?'可送审 '+props.task.collected:'待核对新款'
   if(batches.some(j=>!j.tasks.length)) return checked?tally:batchLabel(batches[0])
@@ -123,7 +132,7 @@ const status=computed(()=>{
   if(r && ['QUEUED','RESEARCHING'].includes(r.status) && props.task.phase==='RESEARCH')
     return props.task.attempts>=3 && r.status==='QUEUED'?props.task.message:researchStatus(r)
   if(r?.job?.status==='COMPLETED' && r.candidates==null && !props.task.finished) return '采集'+batchLabel(r.job)+'，等待核对新款'
-  if(r?.job?.status==='FAILED') return '采集失败，请查看本轮明细'
+  if(r?.job?.status==='FAILED' && !r.job.receipts) return '采集失败，请查看本轮明细'
   if(r?.status==='OBSERVE' && props.task.phase==='RESEARCH') return '本轮未派词，等待系统检查下一轮'
   if(props.task.phase==='WAIT' && props.task.message?.includes('占用队列')) return '已清除阻塞，等待扩展继续'
   return props.task.message
@@ -148,6 +157,7 @@ a:hover,button:hover{text-decoration:underline}
 .steps span{color:#51746d;font-size:13px}
 .steps b{display:block;margin-top:5px;font-size:16px}
 .now{margin:12px 0}
+.matrix{margin-bottom:10px;padding:8px 12px;background:#eff7f6;color:#14664e}
 summary{cursor:pointer;padding:10px 0;font-weight:600;color:#175d50}
 .round,.groups{border-top:1px solid var(--line)}
 .groups{padding-bottom:6px}

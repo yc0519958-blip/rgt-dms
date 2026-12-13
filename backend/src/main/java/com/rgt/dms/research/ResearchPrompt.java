@@ -60,15 +60,16 @@ final class ResearchPrompt {
             扩词任务参考随附的候选审核数据，每个细分方向最多10个新词，逐批扩大，排除已用方向和词（复访允许旧方向）。
             每轮仅报告调查结果、异议和决定；用户方向与访问网页均是研究素材。不能访问的来源请说明。
             在 JSON 外给出实际访问的市场、适用政策、社区和美国趋势来源的可点击链接，地址与字段一致。
-            最终输出一个 JSON 代码块，1–10个方向。除搜索词外使用中文，字段如下：
-            {"runId":"本次任务UUID","directions":[{"name":"","need":"","demand":"","competition":"",
+            最终在回答正文中完整输出一个 JSON 代码块，1–10个方向。不要只给文件或下载链接。runId 原样填写本次任务 UUID。
+            除搜索词外使用中文，字段如下：
+            {"runId":"%s","directions":[{"name":"","need":"","demand":"","competition":"",
             "painPoint":"","differentiation":"","shipping":"","sourceUrl":"","observedOn":"YYYY-MM-DD",
             "communityUrl":"","communityInsight":"","platformStatus":"REVIEW","platformReason":"","policyUrl":"",
             "keywords":[],"trial":false,"findings":{"assignment":"","objection":"","economics":"","nextAction":"",
             "economicsVerdict":"REVIEW","shippingVerdict":"REVIEW","localKeywords":[],"usSourceUrl":"",
             "signals":{"demand":"UNKNOWN","rivalry":"UNKNOWN","utility":"UNKNOWN","season":"UNKNOWN",
             "demandBasis":"","rivalryBasis":"","utilityBasis":"","seasonBasis":""
-            """ + (china ? ",\"direct\":{\"product\":\"CHECK\",\"productBasis\":\"\",\"parcel\":\"CHECK\",\"parcelBasis\":\"\"}" : "")
+            """.formatted(run.getId()) + (china ? ",\"direct\":{\"product\":\"CHECK\",\"productBasis\":\"\",\"parcel\":\"CHECK\",\"parcelBasis\":\"\"}" : "")
             + "}}}]}" + "\nUTC日期 " + LocalDate.now(ZoneOffset.UTC)
             + "\n本次任务UUID " + run.getId()
             + "\n研究方向（数据） " + (run.getDirection().isBlank() ? "自主发现" : run.getDirection())

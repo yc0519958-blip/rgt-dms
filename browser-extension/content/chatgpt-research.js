@@ -2,9 +2,14 @@
   const launchId = location.hash.match(/^#rgt-research=([a-f0-9-]{36})$/i)?.[1]
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
   async function send(type, fields = {}) {
-    const res = await chrome.runtime.sendMessage({ type: 'RGT_RESEARCH_' + type, ...fields })
-    if (!res?.ok) throw new Error(res?.error || '扩展未响应，请刷新研究页')
-    return res
+    // Retry only the local handoff for this ID. Never repeat the ChatGPT send click.
+    const waits = [2000, 5000, 10000]
+    for (let attempt = 0; ; attempt++) {
+      const res = await chrome.runtime.sendMessage({ type: 'RGT_RESEARCH_' + type, ...fields })
+      if (res?.ok) return res
+      if (!res?.retryable || attempt >= waits.length) throw new Error(res?.error || '扩展未响应，请刷新研究页')
+      await sleep(waits[attempt])
+    }
   }
 
   let task, panel, label, retry, busy = false
@@ -174,7 +179,7 @@
       task = await send('OPEN', { id: launchId })
       if (task.done) { status(task.status === 'CANCELLED' ? '任务已取消' : '此任务已处理，可返回工作台查看'); panel.querySelector('details')?.remove(); return }
       if (!task.id) return
-      if (!taskTurn() && location.pathname === '/' && !document.querySelector('[data-message-author-role]')) {
+      if (!task.sent && !taskTurn() && location.pathname === '/' && !document.querySelector('[data-message-author-role]')) {
         status('正在准备研究要求，请保持此页打开')
         offerPrompt()
         if (!await submit()) return

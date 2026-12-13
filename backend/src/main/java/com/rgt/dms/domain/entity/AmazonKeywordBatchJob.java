@@ -65,4 +65,7 @@ public class AmazonKeywordBatchJob {
     @Column(columnDefinition = "TEXT")
     private String progressJson;
     private Instant reportedAt;
+    /** Null for older extensions which only supplied counts. */
+    private Integer receiptCount;
+    private Boolean stoppedByUser;
 }

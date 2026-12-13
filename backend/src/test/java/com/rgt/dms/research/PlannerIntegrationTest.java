@@ -1,6 +1,7 @@
 package com.rgt.dms.research;
 
 import com.rgt.dms.security.DeviceAccess;
+import com.rgt.dms.dto.*;
 import com.rgt.dms.domain.entity.*;
 import com.rgt.dms.domain.enums.*;
 import com.rgt.dms.repository.PickRecords;
@@ -537,5 +538,143 @@ class PlannerIntegrationTest {
         desk.release(id,new PickDesk.Release(PickFlow.updated(job)));
         jobs.complete(id,new com.rgt.dms.dto.AmazonKeywordBatchCompleteRequest());
         assertEquals("FAILED",jobs.get(id).get("status"));
+    }
+
+    @Autowired com.rgt.dms.service.ExtensionIngestService ingestion;
+    @Autowired com.rgt.dms.service.CandidateSelectionService selection;
+
+    private ExtensionIngestBatchRequest incoming(Long jobId,String word,String asin) {
+        var item=new ExtensionIngestRequest();
+        item.setPlatform(Platform.AMAZON);
+        item.setPlatformProductId(asin);
+        item.setProductUrl("https://www.amazon.com/dp/"+asin);
+        item.setImageUrls(List.of("https://example.org/placeholder.jpg"));
+        item.setTitle("Mesh wash bag");
+        item.setPrice(new java.math.BigDecimal("14.95"));
+        item.setAttrs(Map.of("keyword",word,"rating",4.2,"reviewCount",19));
+        var batch=new ExtensionIngestBatchRequest();
+        batch.setDispatch(new ExtensionIngestBatchRequest.Dispatch(jobId,"extension-1",word));
+        batch.setItems(List.of(item));
+        return batch;
+    }
+
+    private com.sun.net.httpserver.HttpServer photos;
+
+    @org.junit.jupiter.api.AfterEach void closePhotos() {
+        if(photos!=null) photos.stop(0);
+    }
+
+    private String testPhoto() throws Exception {
+        photos=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        var out=new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(96,96,1),"PNG",out);
+        photos.createContext("/sample.png",exchange->{
+            exchange.sendResponseHeaders(200,out.size());
+            try(var body=exchange.getResponseBody()) {out.writeTo(body);}
+        });
+        photos.start();
+        return "http://127.0.0.1:"+photos.getAddress().getPort()+"/sample.png";
+    }
+
+    @Test void partialFailureStillDeliversVerifiedReceiptsToMatrixThenRanksOnlyReviewedItems() throws Exception {
+        var id=UUID.randomUUID();
+        desk.start(new PickDesk.Start(id,"洗衣袋",1));
+        var now=Instant.now();
+        var run=research((String)desk.step(IDLE,now).get("id"),"mesh wash bag",FIT);
+        var job=run.getJobId();
+        jobs.claim();
+        // A manual collection during the same time window, even with a matching term, must not enter this run.
+        seed(406).addSearchKeyword("mesh wash bag");
+        var request=incoming(job,"mesh wash bag","B123456780");
+        request.getItems().getFirst().setImageUrls(List.of(testPhoto()));
+        ingestion.ingestBatch(request);
+        ingestion.ingestBatch(request);
+        var other=incoming(job,"mesh wash bag","B123456781");
+        other.getItems().getFirst().setImageUrls(List.of());
+        ingestion.ingestBatch(other);
+        candidates.flush();
+        var batch=flow().rounds().getFirst().job();
+        assertEquals(2,batch.receipts());
+        var rows=(Map<?,?>)desk.receipts(run.getId(),0).getData();
+        assertEquals(2L,rows.get("total"));
+        var result=new AmazonKeywordBatchCompleteRequest();
+        result.setOk(false);
+        result.setError("Later page failed");
+        jobs.complete(job,result);
+        var wave=desk.step(IDLE,now.plusSeconds(32));
+        assertEquals(1,flow().rounds().getFirst().candidates());
+        var ids=(List<?>)wave.get("reviewIds");
+        assertEquals(1,ids.size());
+        var candidate=(Long)ids.getFirst();
+        var task=(String)wave.get("wave");
+        var query=new CandidateSelectionMatrixRequest();
+        query.setCandidateIds(List.of(candidate));
+        var matrix=selection.createMatrix(query);
+        try {
+            assertFalse(matrix.getGroups().getFirst().getCells().getFirst().isMissingImage());
+            assertTrue(matrix.getPrompt().contains("B123456780"));
+            assertTrue(matrix.getPrompt().contains("14.95 USD"));
+            assertTrue(matrix.getPrompt().contains("reviewCount 19"));
+            assertFalse(matrix.getPrompt().contains("B123456781"));
+            assertFalse(matrix.getPrompt().contains("B000000406"));
+            assertTrue(java.nio.file.Files.size(selection.resolveFile(matrix.getBatchId(),"group-1.png"))>1000);
+            var m=new PickDesk.Matrix(matrix.getBatchId(),"submitted",1);
+            desk.step(new PickDesk.Pulse(task,"waiting",0,null,false,m),now.plusSeconds(43));
+            assertEquals("submitted",campaigns.findById(id.toString()).orElseThrow().submission);
+            var review=new CandidateSelectionApplyRequest();
+            review.setBatchId(matrix.getBatchId());
+            var row=new CandidateSelectionApplyRequest.Item();
+            row.setId(candidate);row.setGrade("QUALIFIED");row.setNote("洗衣防缠绕，轻薄可折叠");
+            review.setItems(List.of(row));
+            assertEquals(1,selection.apply(review).getUpdated());
+            assertTrue(desk.step(new PickDesk.Pulse(task,"completed",1,null,false),now.plusSeconds(65)).isEmpty());
+            var list=(List<?>)desk.delivery(id.toString()).getData();
+            assertEquals(1,list.size());
+            var pick=(PickRanking.Row)list.getFirst();
+            assertEquals("B123456780",pick.item().asin);
+            assertEquals("mesh wash bag",pick.item().keyword);
+            assertEquals(PickRanking.State.SAMPLE,pick.state());
+            assertTrue(desk.rankedReady(id.toString()).getData().isEmpty());
+        } finally {
+            var dir=selection.resolveFile(matrix.getBatchId(),"group-1.png").getParent();
+            for(String filename:List.of("matrix.json","group-1.png","group-1.svg"))
+                java.nio.file.Files.deleteIfExists(dir.resolve(filename));
+            java.nio.file.Files.deleteIfExists(dir);
+        }
+    }
+
+    @Test void failedAfterDuplicatePageContinuesButUserStopDoesNot() {
+        var id=UUID.randomUUID();
+        var now=Instant.now();
+        desk.start(new PickDesk.Start(id,"洗衣袋",30));
+        var action=desk.step(IDLE,now);
+        for(int i=1;i<=2;i++) {
+            var term="mesh wash bag "+i;
+            var job=research((String)action.get("id"),term,FIT).getJobId();
+            jobs.claim();
+            var running=new AmazonKeywordBatchRunningRequest();
+            running.setTrackReceipts(true);
+            running.setBatchId("batch-"+i);
+            jobs.markRunning(job,running);
+            var done=new AmazonKeywordBatchCompleteRequest();
+            done.setOk(false);
+            done.setProgress(report("batch-"+i,term,i==1?"FAILED":"CANCELLED",0));
+            jobs.complete(job,done);
+            action=desk.step(IDLE,now.plusSeconds(i*30L));
+            if(i==1) assertNotNull(action.get("id"));
+        }
+        assertTrue(action.isEmpty());
+        var campaign=campaigns.findById(id.toString()).orElseThrow();
+        assertEquals(2,campaign.rounds);
+        assertEquals(0,campaign.sent);
+        assertEquals("STOPPED",campaign.phase);
+    }
+
+    @Test void wrongTermCannotBeUsedToAttachUnrelatedProducts() {
+        var request=new AmazonKeywordBatchCreateRequest();
+        request.setKeywords(List.of("wash bag"));
+        var id=(Long)jobs.create(request).get("id");
+        jobs.claim();
+        assertThrows(IllegalArgumentException.class,()->ingestion.ingestBatch(incoming(id,"travel case","B123456780")));
     }
 }

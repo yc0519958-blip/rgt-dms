@@ -1,8 +1,9 @@
 <template>
   <main class="research">
-    <header><div><small>商品研究</small><h1>市场选品</h1></div><button class="quiet" @click="refresh(true)">刷新任务</button></header>
+    <header><div><small>选品中心</small><h1>调查记录</h1></div><button class="quiet" @click="refresh(true)">刷新任务</button></header>
     <section class="brief">
-      <div><h2>下一批，找什么产品？</h2><p>选品小组按目标市场调查需求、核算直发条件，再分配找款任务。</p></div>
+      <p>查看每轮调查、派词依据和观察原因。要从调查一直跑到商品清单，请到 <router-link to="/planner">自动选品</router-link> 启动。</p>
+      <details id="research-only"><summary>高级功能 · 单独做市场研究</summary>
       <form @submit.prevent="start">
         <label for="entry">研究模式</label>
         <select id="entry" v-model="entry"><option value="FYNDIQ">Fyndiq 瑞典优先</option><option value="US">美国热卖发现</option><option value="FOCUS">指定方向深挖</option></select>
@@ -12,9 +13,10 @@
         </template>
         <label for="market-direction">研究方向 <span>{{ entry === 'FOCUS' ? '必填' : '可选' }}</span></label>
         <input id="market-direction" v-model="direction" :required="entry === 'FOCUS'" maxlength="400" placeholder="例如：适合随身行李的旅行收纳。留空由 AI 自主发现。" />
-        <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>Amazon US 找款 · 每词第 1–5 页</span><button :disabled="busy">{{ busy ? '正在建立…' : '启动选品小组' }}</button></footer>
+        <label><input v-model="revisit" type="checkbox" style="width:auto;margin-right:8px"/>复访历史方向（仍排除已用搜索词）</label><footer><span>Amazon US 找款 · 每词第 1–5 页</span><button :disabled="busy">{{ busy ? '正在建立…' : '仅启动专题研究' }}</button></footer>
       </form>
-      <p>通过已登录的 ChatGPT 网页分析。请在 <router-link to="/planner">选品中心</router-link> 查看自动连接状态和配置每日调度。</p>
+      <p>专题研究可派词采集，不会自动启动商品初审与排名。</p>
+      </details>
       <p v-if="feedback" role="status">{{ feedback }}</p>
       <p v-if="refreshError" role="alert" class="notice">{{ refreshError }}</p>
       <p v-if="error" role="alert" class="notice">{{ error }}</p>
@@ -120,13 +122,18 @@ function updateRun(run) {
   refreshing = false
   runs.value = runs.value.map(item => item.id === run.id ? run : item)
 }
+function openResearchForm() {
+  const form=document.getElementById('research-only')
+  if(form) form.open=true
+  document.getElementById('market-direction')?.focus()
+}
 function revisitDirection(run, item) {
   entry.value = 'FOCUS'
   destination.value = run.mode?.includes('FYNDIQ') ? 'FYNDIQ' : 'US'
   revisit.value = true
   direction.value = (item.name + '。复核原任务 ' + run.id + '。待核查：' + (item.findings?.nextAction || '')).slice(0, 320)
-  feedback.value = '请在研究方向中补充实际报价、包装和交期，再启动选品小组。'
-  document.getElementById('market-direction')?.focus()
+  feedback.value = '请在研究方向中补充实际报价、包装和交期，再启动专题研究。'
+  openResearchForm()
 }
 async function reviewTrial(run, item, terms) {
   if (checking.value) return
@@ -148,7 +155,7 @@ async function reviewTrial(run, item, terms) {
     revisit.value = true
     direction.value = ('扩词：' + item.name + '。' + evidence + '。按已验证的购买意图扩展新词，排除历史搜索词。来源任务 ' + run.id).slice(0, 400)
     feedback.value = evidence + '。已填入扩词研究，可核对后启动。'
-    document.getElementById('market-direction')?.focus()
+    openResearchForm()
   } catch (e) { error.value = e.response?.data?.message || e.message || '读取候选结果失败' }
   finally { checking.value = false }
 }
@@ -280,6 +287,7 @@ small,footer span,label span{color:#5c6f75;font-size:12px}p{line-height:1.65;col
 button{cursor:pointer;border:0;border-radius:6px;background:#146455;color:white;font-weight:600;padding:9px 16px}
 button:disabled{opacity:.55;cursor:default}.quiet{color:#38534c;background:#eaf2ef}
 .brief,aside,.results{border:1px solid #d6e1de;background:white;border-radius:12px;padding:20px}
+.brief summary{cursor:pointer;font-weight:600;margin-top:10px;color:#176454}
 .brief{margin:16px 0;background:linear-gradient(110deg,#edf5f1,#fff);border-top:3px solid #217762}
 form{margin-top:14px}label{display:block;font-size:14px;font-weight:600}
 details{margin-top:12px}summary{cursor:pointer;color:#146455}.terms{align-items:center;margin-bottom:12px}select,input{box-sizing:border-box;width:100%;margin:7px 0 12px;padding:11px 12px;border:1px solid #adc2b9;border-radius:6px;font:inherit}

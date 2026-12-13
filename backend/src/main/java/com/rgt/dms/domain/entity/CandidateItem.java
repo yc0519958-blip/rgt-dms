@@ -14,7 +14,7 @@ import org.hibernate.annotations.BatchSize;
 @Getter
 @Setter
 @Entity
-@Table(name = "candidate_items")
+@Table(name = "candidate_items", indexes=@Index(name="idx_candidate_collection_job",columnList="collectionJobId,id"))
 public class CandidateItem {
 
     @Id
@@ -82,6 +82,9 @@ public class CandidateItem {
     @Column(length = 64)
     private String selectionBatchId;
     private String campaignId;
+    private Long collectionJobId;
+    @Column(columnDefinition="text")
+    private String collectionKeyword;
     @Column(columnDefinition="text")
     private String localCompetition;
     @com.fasterxml.jackson.annotation.JsonIgnore @Column(columnDefinition="text")

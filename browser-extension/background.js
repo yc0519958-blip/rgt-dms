@@ -247,7 +247,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true
   }
   if (message.type === 'RGT_INGEST_BATCH') {
-    ingestBatch(message.payload)
+    ingestSearchBatch(message.payload, _sender)
       .then((data) => sendResponse({ ok: true, data }))
       .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }))
     return true
@@ -871,6 +871,9 @@ async function runDesk() {
   const collecting=['RUNNING','PAUSED'].includes((await getAmazonKeywordBatch())?.status)
   let job=await apiPost('/api/planner/work',{
     wave:run?.deskWave, status:run?.status, cursor:run?.cursor || 0, collecting,
+    matrix:run?.deskWave && run.batch ? {
+      id:run.batch.batchId, size:run.batch.expectedIds.length, submission:run.batch.submissionState || 'preparing'
+    } : undefined,
     error:run?.status==='paused' ? String(run.error||'').slice(0,280) : ''
   })
   if (collecting || AUTORUN_ACTIVE.has(run?.status)) return
@@ -907,14 +910,14 @@ async function apiRequest(method, path, payload, retried) {
   try {
     resp = await fetch(`${apiBase}${path}`, { ...opts, redirect:'error', signal:AbortSignal.timeout(60000) })
   } catch (_) {
-    throw new Error(`无法连接后端 ${apiBase}，请确认已启动`)
+    throw Object.assign(new Error(`无法连接后端 ${apiBase}，请确认已启动`), { retryable: true })
   }
 
   if (resp.status === 401) throw new Error('设备授权失效，请到选品中心重新授权')
   if (resp.status === 403) throw new Error('当前设备无此操作权限')
   const body = await resp.json().catch(() => ({}))
   if (!resp.ok || body.success === false) {
-    throw new Error(body.message || `HTTP ${resp.status}`)
+    throw Object.assign(new Error(body.message || `HTTP ${resp.status}`), { retryable: [502,503,504].includes(resp.status) })
   }
   return body.data
 }
@@ -1437,7 +1440,7 @@ async function pollAmazonKeywordBatchJobs() {
       // startAmazonKeywordBatch already persisted the id. Never overwrite newer tab progress.
       // If this acknowledgement is lost, the next heartbeat will confirm the claimed job.
       await apiPost(`/api/extension/amazon-keyword-batches/${job.id}/running`, {
-        batchId: batch.batchId
+        batchId: batch.batchId, trackReceipts:true
       }).catch(error => console.warn('[RGT] 等待下次采集进度确认', error.message))
     } catch (err) {
       const msg = err && err.message ? err.message : String(err)
@@ -1548,6 +1551,22 @@ async function pollImageSearchJobs() {
 
 function ingestOne(payload) {
   return apiPost('/api/extension/ingest', payload)
+}
+
+// Bind only the active search tab to its server job. Manual pages and detail captures stay independent.
+async function ingestSearchBatch(payload, sender) {
+  const {dispatch:ignored, ...input}=payload || {}
+  if (input.detailVariants || !input.items?.length || input.items[0].platform!=='AMAZON') return ingestBatch(input)
+  const batch=await getAmazonKeywordBatch()
+  const task=batch?.tasks?.find(t=>t.tabId!=null && t.tabId===sender?.tab?.id)
+  if (batch?.serverJobId && task) {
+    if (task.taskId!==batch.activeTaskId || task.status!=='RUNNING' ||
+        !matchesAmazonBatchSearch(sender.url || sender.tab.url, batch, task)) {
+      throw Error('搜索页与当前派单不一致，请查看采集进度')
+    }
+    input.dispatch={jobId:batch.serverJobId, batchId:batch.batchId, keyword:task.keyword}
+  }
+  return ingestBatch(input)
 }
 
 function ingestBatch(payload) {
@@ -1911,7 +1930,7 @@ function handleResearchMessage(message, sender, respond) {
   async function handle() {
     const url = new URL(sender.url)
     if (url.origin !== 'https://chatgpt.com' || sender.frameId !== 0 || sender.tab?.id == null) {
-      throw new Error('请从市场选品页打开 ChatGPT')
+      throw new Error('请从选品中心的调查记录打开 ChatGPT')
     }
     const slot = 'marketResearch:' + sender.tab.id
     const stored = (await chrome.storage.session.get(slot))[slot]
@@ -1947,6 +1966,6 @@ function handleResearchMessage(message, sender, respond) {
     checkSchedule().catch(() => {})
     return { status: result.status }
   }
-  handle().then(data => respond({ ok: true, ...data }), err => respond({ ok: false, error: err.message }))
+  handle().then(data => respond({ ok: true, ...data }), err => respond({ ok: false, error: err.message, retryable: err.retryable === true }))
   return true
 }

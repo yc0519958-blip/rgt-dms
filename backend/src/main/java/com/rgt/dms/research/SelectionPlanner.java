@@ -85,8 +85,10 @@ public class SelectionPlanner implements ApplicationRunner {
                 var job=jobs.findById(run.getJobId()).orElseThrow();
                 if(job.getStatus()==AmazonKeywordBatchJobStatus.COMPLETED && job.getCompletedAt()!=null) {
                     var terms=json.readValue(run.getActionsJson(),ResearchDispatch.class).terms();
-                    var ids=candidates.scheduledCandidates(job.getCreatedAt(),job.getCompletedAt(),terms,
-                            org.springframework.data.domain.PageRequest.of(0,cfg.autoGrade));
+                    var limit=org.springframework.data.domain.PageRequest.of(0,cfg.autoGrade);
+                    var ids=Boolean.TRUE.equals(job.getStoppedByUser())?List.<Long>of():job.getReceiptCount()!=null
+                            ?candidates.receivedCandidates(job.getId(),terms,limit)
+                            :candidates.scheduledCandidates(job.getCreatedAt(),job.getCompletedAt(),terms,limit);
                     schedule.reviewRun=run.getId();
                     schedule.reviewCount=ids.size();
                     if(!ids.isEmpty()) return ApiResponse.ok(Map.of("reviewIds",ids));

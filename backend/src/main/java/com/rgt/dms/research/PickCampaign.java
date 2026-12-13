@@ -31,6 +31,9 @@ public class PickCampaign {
     public Instant retryAt;
     public String wave;
     public String waveState;
+    public String matrixId;
+    public String submission;
+    public Integer matrixSize;
     public int waveSize;
     public int waveDone;
     @JsonIgnore @Column(columnDefinition="text") public String waveIds;

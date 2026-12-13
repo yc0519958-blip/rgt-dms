@@ -26,13 +26,13 @@ const productDetail = {
 
 const planner = { path: "planner", title: "选品中心", component: () => import("../views/PlannerView.vue"), menu: true }
 
-const analysis = { path: 'operations', title: '经营分析', component: () => import('../views/OperationsView.vue'), menu: true }
+const analysis = { path: 'operations', title: '经营分析', component: () => import('../views/OperationsView.vue'), menu: false }
 
 const marketResearch = {
   path: 'market-research',
-  title: '市场选品',
+  title: '调查记录',
   component: () => import('../views/MarketResearchView.vue'),
-  menu: true
+  menu: false
 }
 
 const crawl = {
@@ -78,8 +78,6 @@ export const menuTree = [
     children: [productManage, product1688]
   },
   planner,
-  analysis,
-  marketResearch,
   crawl,
   {
     key: 'clean-data',

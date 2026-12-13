@@ -303,3 +303,20 @@ test('missing start acknowledgement is recovered by progress instead of falsely 
   assert.deepEqual(paths,['claim','running','progress'])
   assert.equal(state.batch.status,'RUNNING')
 })
+
+test('only the assigned Amazon search tab attaches its own batch and term to product receipts', async () => {
+  const binder=source.slice(source.indexOf('async function ingestSearchBatch'),source.indexOf('function ingestBatch('))
+  const match=source.slice(source.indexOf('function matchesAmazonBatchSearch('),source.indexOf('\n}',source.indexOf('function matchesAmazonBatchSearch('))+2)
+  const batch={serverJobId:5,batchId:'test-5',activeTaskId:'search',site:'US',
+    tasks:[{tabId:62,taskId:'search',keyword:'mesh bag',status:'RUNNING'}]}
+  const ingest=vm.runInNewContext(binder+'\n'+match+'\ningestSearchBatch',{
+    URL,amazonSiteHost:()=> 'www.amazon.com',getAmazonKeywordBatch:async()=>batch,ingestBatch:x=>x
+  })
+  const page={tab:{id:62},url:'https://www.amazon.com/s?k=mesh+bag'}
+  const payload={items:[{platform:'AMAZON',platformProductId:'B123456789'}],dispatch:{jobId:100}}
+  const received=await ingest(payload,page)
+  assert.deepEqual(structuredClone(received.dispatch),{jobId:5,batchId:'test-5',keyword:'mesh bag'})
+  assert.equal((await ingest(payload,{tab:{id:63}})).dispatch,undefined)
+  assert.equal((await ingest({...payload,detailVariants:true},page)).dispatch,undefined)
+  await assert.rejects(ingest(payload,{...page,url:'https://www.amazon.com/s?k=other'}),/搜索页/)
+})

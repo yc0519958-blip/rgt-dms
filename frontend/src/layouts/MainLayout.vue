@@ -75,6 +75,11 @@
     </el-header>
 
     <el-main class="main">
+      <nav v-if="inSelection" class="selection-nav" aria-label="选品中心">
+        <router-link to="/planner">自动选品</router-link>
+        <router-link to="/market-research">调查记录</router-link>
+        <router-link to="/operations">经营分析</router-link>
+      </nav>
       <router-view />
     </el-main>
   </el-container>
@@ -90,7 +95,9 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
+const inSelection = computed(() => ['/planner','/operations','/market-research'].includes(route.path))
 const activeMenu = computed(() => {
+  if (inSelection.value) return '/planner'
   if (route.path === '/products-1688' || route.path.startsWith('/products-1688/')) {
     return '/products-1688'
   }
@@ -107,6 +114,11 @@ function onLogout() {
 </script>
 
 <style scoped>
+.selection-nav{display:flex;gap:6px;max-width:1520px;margin:0 auto 14px;flex-wrap:wrap}
+.selection-nav a{display:inline-block;padding:9px 14px;border-radius:9px;font-size:14px;font-weight:600;color:#475f5b;text-decoration:none}
+.selection-nav a.router-link-active{color:white;background:#12634e}
+.selection-nav a:not(.router-link-active):hover{background:#e3f3ec}
+@media(max-width:480px){.selection-nav a{padding:8px}}
 .layout {
   min-height: 100vh;
   flex-direction: column;

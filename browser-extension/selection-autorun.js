@@ -1034,6 +1034,7 @@ function updateAutorunFromChatgpt(message, sender) {
       if (conversationUrl) changed = rememberSharedConversation(run, conversationUrl) || changed
       if (stateChanged) run.batch.submissionState = next
       if (changed) await saveAutorun(run)
+      if (stateChanged && run.deskWave) void checkSchedule().catch(()=>{})
     } else if (message.type === 'RGT_SELECTION_WAIT_TIMEOUT') {
       const reason = String(message.reason || '')
       const code = String(message.code || '')

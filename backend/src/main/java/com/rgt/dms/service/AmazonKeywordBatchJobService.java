@@ -114,6 +114,7 @@ public class AmazonKeywordBatchJobService {
             job.setBatchId(batchId);
         }
         job.setReportedAt(Instant.now());
+        if(request!=null && request.isTrackReceipts() && job.getReceiptCount()==null) job.setReceiptCount(0);
         job.setStatus(AmazonKeywordBatchJobStatus.RUNNING);
         if (job.getStartedAt() == null) {
             job.setStartedAt(Instant.now());
@@ -137,6 +138,18 @@ public class AmazonKeywordBatchJobService {
 
     private AmazonKeywordBatchJob locked(Long id) {
         return repository.lockJob(id).orElseThrow(() -> new IllegalArgumentException("采集任务不存在"));
+    }
+
+    AmazonKeywordBatchJob forIngest(com.rgt.dms.dto.ExtensionIngestBatchRequest.Dispatch dispatch) {
+        var job=locked(dispatch.jobId());
+        if(!ACTIVE.contains(job.getStatus()) ||
+                job.getBatchId()!=null && !job.getBatchId().equals(dispatch.batchId()) ||
+                !parseKeywords(job.getKeywordsJson()).contains(dispatch.keyword()))
+            throw new IllegalArgumentException("商品与采集任务不匹配，未写入");
+        job.setBatchId(dispatch.batchId());
+        job.setReportedAt(Instant.now());
+        if(job.getReceiptCount()==null) job.setReceiptCount(0);
+        return job;
     }
 
     private void recordProgress(AmazonKeywordBatchJob job, AmazonBatchProgress report) {
@@ -169,7 +182,10 @@ public class AmazonKeywordBatchJobService {
     public Map<String, Object> complete(Long id, AmazonKeywordBatchCompleteRequest request) {
         AmazonKeywordBatchJob job = locked(id);
         if (!QUEUE_VISIBLE.contains(job.getStatus())) return toMap(job);
-        if (request!=null && request.getProgress()!=null) recordProgress(job,request.getProgress());
+        if (request!=null && request.getProgress()!=null) {
+            recordProgress(job,request.getProgress());
+            job.setStoppedByUser(request.getProgress().tasks().stream().anyMatch(t->"CANCELLED".equals(t.status())));
+        }
         if (request != null && request.isOk()) {
             job.setStatus(AmazonKeywordBatchJobStatus.COMPLETED);
             job.setErrorMessage(null);

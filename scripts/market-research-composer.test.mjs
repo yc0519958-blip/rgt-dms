@@ -50,7 +50,7 @@ for (const cancel of [false, true]) {
   })
 }
 
-test('recovers a matching finished reply on an existing conversation without author wrappers', async () => {
+test('recovers a finished reply without author wrappers and retries only the local handoff on outage', async () => {
   const results = []
   const expected = { runId: id, directions: [{ name: 'storage' }] }
   const source = 'https://fyndiq.se/kategori/forvaring/'
@@ -66,12 +66,16 @@ test('recovers a matching finished reply on an existing conversation without aut
   }
   const sendMessage = async message => {
     if (message.type.endsWith('_OPEN')) return { ok: true, id, prompt, sent: true }
-    if (message.type.endsWith('_REPLY')) results.push(message.reply)
+    if (message.type.endsWith('_REPLY')) {
+      results.push(message.reply)
+      if (results.length===1) return {ok:false,retryable:true}
+    }
     return { ok: true, status: 'RESEARCHING' }
   }
   await vm.runInNewContext(script, { location: { hash: '#rgt-research=' + id, pathname: '/c/abc', href: 'https://chatgpt.com/c/abc', origin: 'https://chatgpt.com' },
     chrome: { runtime: { sendMessage } }, URL, document, setTimeout(fn) { fn() }
   })
-  assert.equal(results.length, 1)
+  assert.equal(results.length, 2)
+  assert.deepEqual(results[0], results[1])
   assert.deepEqual(JSON.parse(JSON.stringify(results[0])), { ...expected, sources: [source] })
 })

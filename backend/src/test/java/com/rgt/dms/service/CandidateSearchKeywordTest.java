@@ -48,7 +48,7 @@ class CandidateSearchKeywordTest {
     void keepsEachSearchTermOnTheOriginalCandidateAndFiltersByWholeTerm() {
         ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
         CandidateItemService candidates = new CandidateItemService(repository, null, mapper, history, mock(PickArchive.class));
-        var ingest = new ExtensionIngestService(null, null, null, candidates, mapper, history);
+        var ingest = new ExtensionIngestService(null, null, null, candidates, mapper, history, null);
         var request = new ExtensionIngestRequest();
         request.setPlatform(Platform.AMAZON);
         request.setPlatformProductId("B000001234");
@@ -86,7 +86,7 @@ class CandidateSearchKeywordTest {
     void directCaptureIsVisibleAfterReloadAndIndependentOfSearch() {
         var mapper = new ObjectMapper().findAndRegisterModules();
         var service = new ExtensionIngestService(raws, null, null,
-                new CandidateItemService(repository, null, mapper, history, mock(PickArchive.class)), mapper, history);
+                new CandidateItemService(repository, null, mapper, history, mock(PickArchive.class)), mapper, history, null);
         var request = new ExtensionIngestRequest();
         request.setPlatform(Platform.AMAZON);
         request.setPlatformProductId("B000001234");

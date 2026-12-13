@@ -21,7 +21,8 @@ class PickFlow {
 
     record Direction(String name, List<String> keywords, String status, List<String> sent, String reason) {}
     record Batch(long id, String status, String site, List<String> terms, int firstPage, int lastPage,
-                 Instant updated, boolean stale, String error, List<AmazonBatchProgress.Term> tasks) {}
+                 Instant updated, boolean stale, String error, List<AmazonBatchProgress.Term> tasks,
+                 Integer receipts, boolean stopped) {}
     record Round(String id, Integer number, String requested, String status, String stage,
                  Instant created, List<Direction> directions, List<String> terms, List<String> skipped,
                  Integer candidates, Batch job, String warning) {}
@@ -61,7 +62,14 @@ class PickFlow {
             error="明细无法读取，请核对平台采集记录";
         }
         return new Batch(j.getId(),j.getStatus().name(),j.getSite(),terms,j.getStartPage(),j.getEndPage(),
-                updated(j),stale(j),error,tasks);
+                updated(j),stale(j),error,tasks,j.getReceiptCount(),Boolean.TRUE.equals(j.getStoppedByUser()));
+    }
+
+    boolean finishedPageWithoutNewItems(AmazonKeywordBatchJob job) {
+        if(!Integer.valueOf(0).equals(job.getReceiptCount())) return false;
+        var tasks=batch(job).tasks();
+        return tasks.stream().anyMatch(t->t.pagesDone()>0) && tasks.stream().allMatch(t->
+                t.ingestedCount()==0 && ("COMPLETED".equals(t.status()) || "FAILED".equals(t.status())));
     }
 
     private String reason(ResearchPlan.Direction d, String status, boolean china) {

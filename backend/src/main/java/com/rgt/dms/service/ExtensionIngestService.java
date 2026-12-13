@@ -38,12 +38,14 @@ public class ExtensionIngestService {
     private final CandidateItemService candidateItemService;
     private final ObjectMapper objectMapper;
     private final ListingHistory history;
+    private final AmazonKeywordBatchJobService jobs;
 
     public ExtensionIngestService(RawProductRepository rawProductRepository,
                                   CleanPipelineService cleanPipelineService,
                                   ImageSearchMatchService imageSearchMatchService,
                                   CandidateItemService candidateItemService,
-                                  ObjectMapper objectMapper, ListingHistory history) {
+                                  ObjectMapper objectMapper, ListingHistory history, AmazonKeywordBatchJobService jobs) {
+        this.jobs = jobs;
         this.history = history;
         this.rawProductRepository = rawProductRepository;
         this.cleanPipelineService = cleanPipelineService;
@@ -55,8 +57,24 @@ public class ExtensionIngestService {
     @Transactional
     public Map<String, Object> ingestBatch(ExtensionIngestBatchRequest batch) {
         List<Map<String, Object>> saved = new ArrayList<>();
+        var dispatch=batch.getDispatch();
+        if(dispatch!=null && batch.isDetailVariants()) throw new IllegalArgumentException("详情单抓不能关联搜索任务");
+        var job=dispatch==null?null:jobs.forIngest(dispatch);
         for (ExtensionIngestRequest item : batch.getItems()) {
-            saved.add(saveItem(item, !batch.isDetailVariants()));
+            if(job!=null) {
+                var attrs=item.getAttrs()==null?Map.<String,Object>of():item.getAttrs();
+                var keyword=CandidateItemService.keywordFrom(attrs);
+                if(item.getPlatform()!=Platform.AMAZON || !job.getSite().equals(CandidateItemService.amazonSite(item))
+                        || keyword!=null && !keyword.strip().equalsIgnoreCase(dispatch.keyword()))
+                    throw new IllegalArgumentException("商品的站点或关键词与采集单不一致");
+                var withTerm=new LinkedHashMap<>(attrs);
+                withTerm.put("keyword",dispatch.keyword());
+                item.setAttrs(withTerm);
+            }
+            var receipt=saveItem(item,!batch.isDetailVariants(),dispatch);
+            if(job!=null && Boolean.TRUE.equals(receipt.get("candidateUpserted")))
+                job.setReceiptCount(job.getReceiptCount()+1);
+            saved.add(receipt);
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("count", saved.size());
@@ -66,10 +84,10 @@ public class ExtensionIngestService {
 
     @Transactional
     public Map<String, Object> ingest(ExtensionIngestRequest req) {
-        return saveItem(req, false);
+        return saveItem(req, false, null);
     }
 
-    private Map<String, Object> saveItem(ExtensionIngestRequest req, boolean searchBatch) {
+    private Map<String, Object> saveItem(ExtensionIngestRequest req, boolean searchBatch, ExtensionIngestBatchRequest.Dispatch dispatch) {
         String pid = req.getPlatformProductId().trim();
         if (req.getPlatform() == Platform.AMAZON) {
             pid = pid.toUpperCase(java.util.Locale.ROOT);
@@ -94,6 +112,10 @@ public class ExtensionIngestService {
                         "destination","history","skipped",true,"candidateUpserted",false);
             }
             CandidateItem candidate = candidateItemService.upsertFromAmazonIngest(req);
+            if(dispatch!=null) {
+                candidate.setCollectionJobId(dispatch.jobId());
+                candidate.setCollectionKeyword(dispatch.keyword());
+            }
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("platform", Platform.AMAZON);
             summary.put("platformProductId", pid);

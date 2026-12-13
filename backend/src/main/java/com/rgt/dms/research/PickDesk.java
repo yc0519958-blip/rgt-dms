@@ -37,7 +37,12 @@ public class PickDesk {
                        @NotBlank @Pattern(regexp="[0-9]{2}:[0-9]{2}") String time,
                        @NotNull LocalDate firstDay,@NotNull @Size(max=180) String direction,
                        @Min(1) @Max(3000) int target) {}
-    public record Pulse(String wave,String status,int cursor,String error,boolean collecting) {}
+    public record Matrix(String id,String submission,int size) {}
+    public record Pulse(String wave,String status,int cursor,String error,boolean collecting,Matrix matrix) {
+        public Pulse(String wave,String status,int cursor,String error,boolean collecting) {
+            this(wave,status,cursor,error,collecting,null);
+        }
+    }
 
     private Plan plan(SelectionSchedule s) {
         if(s.workPlan==null) return null;
@@ -111,6 +116,7 @@ public class PickDesk {
         if(!PickFlow.stale(job) || !PickFlow.updated(job).equals(request.updated()))
             throw new IllegalArgumentException("采集状态已变化，请刷新后核对");
         job.setStatus(AmazonKeywordBatchJobStatus.FAILED);
+        job.setStoppedByUser(true);
         job.setErrorMessage("用户确认原扩展已停止，结束失联采集单");
         job.setCompletedAt(Instant.now());
         return ApiResponse.ok(Map.of());
@@ -158,6 +164,24 @@ public class PickDesk {
         p.manualEvidence=encode(market);
         return ApiResponse.ok(Map.of());
     }
+    @GetMapping("/receipts/{runId}") @Transactional(readOnly=true)
+    public ApiResponse<?> receipts(@PathVariable String runId,@RequestParam(defaultValue="0") int page) {
+        var run=runs.findById(runId).orElseThrow(()->new IllegalArgumentException("找不到研究任务"));
+        if(run.getCampaignId()==null || run.getJobId()==null) throw new IllegalArgumentException("该轮没有关联的采集单");
+        var rows=candidates.findByCollectionJobIdOrderByIdDesc(run.getJobId(),PageRequest.of(Math.max(0,page),12));
+        return ApiResponse.ok(Map.of("items",rows.getContent(),"total",rows.getTotalElements()));
+    }
+
+    @GetMapping("/ranking/{id}/delivery") @Transactional(readOnly=true)
+    public ApiResponse<?> delivery(@PathVariable String id) {
+        var task=campaign(id);
+        if(task.finished==null) throw new IllegalArgumentException("选品还在运行，结束后可下载完整清单");
+        var board=ranking.board(task,businessDay(),planner.read(schedules.findById(1).orElseThrow()));
+        return ApiResponse.ok(board.rows().stream()
+                .filter(row->row.state()==PickRanking.State.SELECT || row.state()==PickRanking.State.SAMPLE)
+                .sorted(Comparator.comparingInt(PickRanking.Row::rank)).toList());
+    }
+
     @GetMapping("/ranking/{id}/ready") @Transactional(readOnly=true)
     public ApiResponse<List<Long>> rankedReady(@PathVariable String id) {
         var task=campaign(id);
@@ -262,6 +286,15 @@ public class PickDesk {
         if(c.wave!=null) {
             if(c.wave.equals(pulse.wave)) {
                 c.waveState=pulse.status;
+                var m=pulse.matrix;
+                if(m!=null && m.id!=null && m.id.matches("CS-[A-Z0-9]{12}") && m.size>0 && m.size<=c.waveSize) {
+                    c.matrixId=m.id;
+                    c.matrixSize=m.size;
+                    c.submission="submitted".equals(m.submission)?"submitted":
+                            "attempted".equals(m.submission)?"attempted":"preparing";
+                } else {
+                    c.matrixId=null; c.matrixSize=null; c.submission=null;
+                }
                 c.waveDone=Math.min(c.waveSize,Math.max(0,pulse.cursor));
                 if("stopped".equals(pulse.status)){
                     finish(s,c,"STOPPED","网页审核已停止",now); return Map.of();
@@ -309,12 +342,12 @@ public class PickDesk {
             if("QUEUED".equals(r.getStatus())) {
                 if(now.isBefore(c.retryAt)) return Map.of();
                 if(c.attempts>=3){
-                    c.message="研究页未打开，请到市场选品打开原任务"; return Map.of();
+                    c.message="研究页未打开，请到调查记录打开原任务"; return Map.of();
                 }
                 return launch(c,now);
             }
             if("RESEARCHING".equals(r.getStatus())){
-                c.message="RECOVERY".equals(r.getWebStage())?"研究中断，去市场选品恢复原对话":"ChatGPT 网页正在调查瑞典市场";
+                c.message="RECOVERY".equals(r.getWebStage())?"研究中断，去调查记录恢复原对话":"ChatGPT 网页正在调查瑞典市场";
                 return Map.of();
             }
             if(!Set.of("OBSERVE","DISPATCHED").contains(r.getStatus())){
@@ -324,15 +357,23 @@ public class PickDesk {
             List<Long> next=List.of();
             if(c.jobId!=null) {
                 var job=jobs.findById(c.jobId).orElseThrow();
-                if(job.getStatus()==AmazonKeywordBatchJobStatus.FAILED) {
-                    finish(s,c,"SHORT","关键词采集失败，请到平台采集查看原因",now);return Map.of();
+                if(Boolean.TRUE.equals(job.getStoppedByUser())) {
+                    finish(s,c,"STOPPED","采集已手动停止，已入库商品保留在候选数据",now);return Map.of();
                 }
-                if(job.getStatus()!=AmazonKeywordBatchJobStatus.COMPLETED || job.getCompletedAt()==null) {
+                boolean failed=job.getStatus()==AmazonKeywordBatchJobStatus.FAILED;
+                // A later page can fail after a completed page contained only duplicates.
+                if(failed && (job.getReceiptCount()==null || job.getReceiptCount()==0)
+                        && !flow.finishedPageWithoutNewItems(job)) {
+                    finish(s,c,"SHORT","采集失败且没有确认入库的商品，请查看该轮失败原因",now);return Map.of();
+                }
+                if((!failed && job.getStatus()!=AmazonKeywordBatchJobStatus.COMPLETED) || job.getCompletedAt()==null) {
                     collecting(c,job);return Map.of();
                 }
                 try {
                     var terms=json.readValue(r.getActionsJson(),ResearchDispatch.class).terms();
-                    next=candidates.scheduledCandidates(job.getCreatedAt(),job.getCompletedAt(),terms,PageRequest.of(0,5000));
+                    var limit=PageRequest.of(0,5000);
+                    next=job.getReceiptCount()!=null?candidates.receivedCandidates(job.getId(),terms,limit)
+                            :candidates.scheduledCandidates(job.getCreatedAt(),job.getCompletedAt(),terms,limit);
                 }catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException("无法读取派单词",e);}
             }
             r.setCandidateCount(next.size());
@@ -369,7 +410,9 @@ public class PickDesk {
                         || records.existsById(item.getReferenceAsin().toUpperCase(Locale.ROOT)))continue;
                 if(Boolean.TRUE.equals(c.chinaFirst) && localMarket.isEmpty()) continue;
                 if(!localMarket.isEmpty()) {
-                    var d=item.getSearchKeywords().stream().map(k->localMarket.get(k.strip().toLowerCase(Locale.ROOT)))
+                    if(item.getCollectionJobId()!=null && !item.getCollectionJobId().equals(c.jobId)) continue;
+                    var sourceTerms=item.getCollectionKeyword()==null?item.getSearchKeywords():Set.of(item.getCollectionKeyword());
+                    var d=sourceTerms.stream().map(k->localMarket.get(k.strip().toLowerCase(Locale.ROOT)))
                             .filter(Objects::nonNull).findFirst().orElse(null);
                     if(d==null && Boolean.TRUE.equals(c.chinaFirst)) continue;
                     if(d!=null) {
@@ -382,6 +425,7 @@ public class PickDesk {
             if(review.isEmpty()) {c.message="跳过已处理的商品，继续检查下一批";return Map.of();}
             c.wave=UUID.randomUUID().toString();
             c.waveState=null;c.waveDone=0;c.waveSize=review.size();
+            c.matrixId=null;c.submission=null;c.matrixSize=null;
             c.sent+=review.size();c.waveIds=encode(review);c.attempts=0;
             return sendWave(c,now);
         }
@@ -440,7 +484,8 @@ public class PickDesk {
     }
     private Map<String,Object> sendWave(PickCampaign c,Instant now) {
         c.phase="REVIEW"; c.message="等待扩展提交本批商品"; c.attempts++; c.retryAt=now.plusSeconds(180);
-        return Map.of("reviewIds",ids(c.waveIds),"wave",c.wave,"direction",c.direction);
+        String focus=c.researchId==null?c.direction:runs.findById(c.researchId).map(ResearchRun::getRequestedGroup).orElse(c.direction);
+        return Map.of("reviewIds",ids(c.waveIds),"wave",c.wave,"direction",focus);
     }
     private Map<String,Object> launch(PickCampaign c,Instant now) {
         c.phase="RESEARCH"; c.message="等待 ChatGPT 网页选品小组调查瑞典市场"; c.attempts++; c.retryAt=now.plusSeconds(180);
